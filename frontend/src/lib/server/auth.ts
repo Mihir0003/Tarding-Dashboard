@@ -14,7 +14,10 @@ export interface SessionUser {
 function getAuthSecret(): string {
   const configured = process.env.APP_AUTH_SECRET;
   if (configured && configured.length >= 16) return configured;
-  // Ephemeral deterministic fallback only for local demo/dev when no secret is set
+  if (process.env.NODE_ENV === 'production' && !isDemoModeEnabled()) {
+    throw new Error('APP_AUTH_SECRET (>=16 chars) must be configured in production when Demo Mode is disabled.');
+  }
+  // Ephemeral fallback strictly for local/demo mode when APP_AUTH_SECRET is unset
   return 'demo-local-only-non-production-secret-key';
 }
 

@@ -239,7 +239,53 @@ export class GrowwBrokerAdapter implements IBrokerAdapter {
         signal: AbortSignal.timeout(5000),
       });
       if (!res.ok) return [];
-      return [];
+      const json = (await res.json()) as {
+        payload?: {
+          positions?: Array<{
+            trading_symbol?: string;
+            exchange?: string;
+            quantity?: number;
+            net_price?: number;
+            credit_price?: number;
+            realised_pnl?: number;
+          }>;
+        };
+      };
+      const items = json.payload?.positions ?? [];
+      return items
+        .filter((item) => item.trading_symbol && (item.quantity ?? 0) !== 0)
+        .map((item) => {
+          const sym = item.trading_symbol!;
+          const qty = Math.abs(item.quantity ?? 0);
+          const avg = Number(item.net_price ?? item.credit_price ?? 0);
+          return {
+            positionId: `groww-${sym}`,
+            brokerId: 'groww' as const,
+            executionMode: 'CONFIRMED_LIVE' as const,
+            strategySource: 'technical_combined' as const,
+            index: sym.includes('SENSEX') ? ('SENSEX' as const) : ('NIFTY 50' as const),
+            exchange: item.exchange === 'BSE' ? ('BFO' as const) : ('NFO' as const),
+            tradingSymbol: sym,
+            instrumentToken: sym,
+            strike: 0,
+            expiry: '',
+            optionType: sym.endsWith('PE') ? ('PE' as const) : ('CE' as const),
+            lotSize: 1,
+            filledQuantity: qty,
+            remainingQuantity: qty,
+            averageEntryPrice: avg,
+            currentMarketPrice: avg,
+            unrealizedPnlInr: 0,
+            realizedPnlInr: Number(item.realised_pnl ?? 0),
+            stopLoss: null,
+            stopLossStatus: 'NONE' as const,
+            target1: null,
+            target2: null,
+            targetStatus: 'NONE' as const,
+            openedAtUtc: new Date().toISOString(),
+            isSimulated: false,
+          };
+        });
     } catch {
       return [];
     }

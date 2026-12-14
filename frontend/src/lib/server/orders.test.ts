@@ -10,7 +10,7 @@ vi.mock('next/headers', () => ({
 import { POST as previewOrder } from '@/app/api/orders/preview/route';
 import { POST as confirmOrder } from '@/app/api/orders/confirm/route';
 import { POST as webhookHandler } from '@/app/api/webhooks/tradingview/route';
-import { resetDemoState } from '@/lib/server/store';
+import { getServerState, resetDemoState } from '@/lib/server/store';
 
 describe('Order Lifecycle & Security Contracts', () => {
   it('previews, requires valid hash, prevents duplicate idempotency key, and rejects naked shorts', async () => {
@@ -65,6 +65,23 @@ describe('Order Lifecycle & Security Contracts', () => {
     expect(goodRes.status).toBe(200);
     const goodJson = await goodRes.json();
     expect(goodJson.order.status).toBe('FILLED');
+
+    // MockBroker funds reconciled after paper BUY
+    const mockBroker = getServerState().brokers.find((b) => b.brokerId === 'mock')!;
+    expect(mockBroker.marginUsedInr).toBeGreaterThan(7200);
+    expect(mockBroker.availableFundsInr).toBeLessThan(100000);
+
+    // Cross-origin CSRF protection blocks mismatched Origin header
+    const csrfReq = new NextRequest('http://localhost:3000/api/orders/preview', {
+      method: 'POST',
+      headers: {
+        host: 'localhost:3000',
+        origin: 'https://evil.example.com',
+      },
+      body: JSON.stringify({}),
+    });
+    const csrfRes = await previewOrder(csrfReq);
+    expect(csrfRes.status).toBe(403);
 
     // Naked SELL without existing position is rejected
     const shortReq = new NextRequest('http://localhost:3000/api/orders/preview', {

@@ -7,12 +7,20 @@ import { Panel } from '@/components/StatusBadges';
 export default function TradeJournalPage() {
   const [entries, setEntries] = useState<TradeJournalEntry[]>([]);
   const [strategyFilter, setStrategyFilter] = useState('ALL');
+  const [modeFilter, setModeFilter] = useState('ALL');
 
   useEffect(() => {
-    fetch(`/api/trades/history?strategy=${encodeURIComponent(strategyFilter)}`)
+    fetch(
+      `/api/trades/history?strategy=${encodeURIComponent(strategyFilter)}&executionMode=${encodeURIComponent(modeFilter)}`,
+    )
       .then((r) => r.json())
       .then((d) => setEntries(d.entries ?? []));
-  }, [strategyFilter]);
+  }, [strategyFilter, modeFilter]);
+
+  const csvCell = (val: unknown) => {
+    const str = String(val ?? '');
+    return /[",\n]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str;
+  };
 
   const exportCsv = () => {
     const header = [
@@ -45,7 +53,9 @@ export default function TradeJournalPage() {
         e.realizedPnlInr,
         e.chargesInr,
         e.exitReason ?? '',
-      ].join(','),
+      ]
+        .map(csvCell)
+        .join(','),
     );
     const blob = new Blob([[header, ...rows].join('\n')], { type: 'text/csv;charset=utf-8' });
     const url = URL.createObjectURL(blob);
@@ -65,7 +75,17 @@ export default function TradeJournalPage() {
             Complete audit of executed trades, signal evidence, transcript excerpts, and charges.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            aria-label="Filter by execution mode"
+            value={modeFilter}
+            onChange={(e) => setModeFilter(e.target.value)}
+            className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2.5 py-1.5 text-xs"
+          >
+            <option value="ALL">All Modes</option>
+            <option value="PAPER_TRADING">Paper Trading</option>
+            <option value="CONFIRMED_LIVE">Confirmed Live</option>
+          </select>
           <select
             aria-label="Filter by strategy"
             value={strategyFilter}

@@ -112,6 +112,17 @@ export async function POST(req: NextRequest) {
     }
   }
 
+  const posPool = executionMode === 'CONFIRMED_LIVE' ? state.livePositions : state.paperPositions;
+  const todayIst = new Date(Date.now() + 19800 * 1000).toISOString().slice(0, 10);
+  const todaysTrades = state.journal.filter(
+    (j) => j.executionMode === executionMode && j.tradeDateIst === todayIst,
+  );
+  const realizedToday = todaysTrades.reduce((sum, j) => sum + j.realizedPnlInr, 0);
+  const currentDailyLossInr = realizedToday < 0 ? Math.abs(realizedToday) : 0;
+  const currentIndexExposureInr = posPool
+    .filter((p) => p.index === data.index)
+    .reduce((sum, p) => sum + p.averageEntryPrice * p.remainingQuantity, 0);
+
   const sizing =
     data.side === 'BUY'
       ? calculatePositionSizing({
@@ -121,13 +132,10 @@ export async function POST(req: NextRequest) {
           targetPremiumInr: target1,
           lotSize,
           brokerFundsInr: broker?.availableFundsInr,
-          currentDailyLossInr: 0,
-          openPositionsCount:
-            executionMode === 'CONFIRMED_LIVE'
-              ? state.livePositions.length
-              : state.paperPositions.length,
-          tradesTodayCount: state.journal.length,
-          currentIndexExposureInr: 0,
+          currentDailyLossInr,
+          openPositionsCount: posPool.length,
+          tradesTodayCount: todaysTrades.length,
+          currentIndexExposureInr,
           slippagePct: 0.35,
           settings: state.riskSettings,
         })
@@ -142,6 +150,7 @@ export async function POST(req: NextRequest) {
 
   const session = getIndianMarketSessionInfo();
   const quoteFresh = chain.freshness !== 'STALE';
+  const dailyLossOk = currentDailyLossInr < state.riskSettings.maxDailyLossInr;
 
   const checks = {
     userAuthenticated: true,
@@ -149,7 +158,7 @@ export async function POST(req: NextRequest) {
     quoteFresh,
     instrumentVerified: true,
     riskApproved,
-    dailyLossOk: true,
+    dailyLossOk,
     duplicateChecked: !isDuplicate,
     explicitApproved: false,
     liveKillSwitchAllows,

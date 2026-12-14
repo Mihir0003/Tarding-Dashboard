@@ -43,6 +43,15 @@ export default function OrderBookPage() {
     await loadOrders();
   };
 
+  const reconcileOrder = async (orderId: string) => {
+    await fetch('/api/orders/reconcile', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ orderId }),
+    });
+    await loadOrders();
+  };
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -99,6 +108,19 @@ export default function OrderBookPage() {
                     <td className="py-2 pr-3">₹{o.averageFillPrice ?? o.limitPrice ?? 'MKT'}</td>
                     <td className="py-2 pr-3 font-semibold">{o.status}</td>
                     <td className="py-2 flex gap-2">
+                      {(o.status === 'SUBMITTED' ||
+                        o.status === 'ACKNOWLEDGED' ||
+                        o.status === 'OPEN' ||
+                        o.status === 'PARTIALLY_FILLED' ||
+                        o.status === 'UNKNOWN') && (
+                        <button
+                          type="button"
+                          onClick={() => reconcileOrder(o.orderId)}
+                          className="rounded border border-cyan-500/40 px-2 py-1 text-[11px] text-cyan-300"
+                        >
+                          Reconcile
+                        </button>
+                      )}
                       {o.status === 'AWAITING_CONFIRMATION' && (
                         <>
                           <button

@@ -189,6 +189,37 @@ export function appendAuditLog(category: string, message: string, actor = 'singl
   }
 }
 
+/**
+ * Reconciles MockBroker available funds and margin used against open paper positions
+ * and realized paper journal P&L so capital availability reflects actual paper trades.
+ */
+export function syncMockBrokerFunds(): void {
+  const state = getServerState();
+  const baseCapital = state.riskSettings.allocatedTradingCapitalInr;
+  const marginUsed = Number(
+    state.paperPositions
+      .reduce((sum, p) => sum + p.averageEntryPrice * p.remainingQuantity, 0)
+      .toFixed(2),
+  );
+  const realizedPaperPnl = Number(
+    state.journal
+      .filter((j) => j.executionMode === 'PAPER_TRADING')
+      .reduce((sum, j) => sum + j.realizedPnlInr, 0)
+      .toFixed(2),
+  );
+  const available = Number(Math.max(0, baseCapital + realizedPaperPnl - marginUsed).toFixed(2));
+  state.brokers = state.brokers.map((b) =>
+    b.brokerId === 'mock'
+      ? {
+          ...b,
+          marginUsedInr: marginUsed,
+          availableFundsInr: available,
+          lastSyncUtc: new Date().toISOString(),
+        }
+      : b,
+  );
+}
+
 export function checkPineSourceFiles(): {
   hasLiquidityHunterSource: boolean;
   hasHtfSweepCisdSource: boolean;

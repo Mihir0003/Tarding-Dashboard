@@ -39,6 +39,16 @@ export default function PositionsPage() {
     await load();
   };
 
+  const applyTrailingStop = async (p: PositionRecord) => {
+    const trailed = Number(Math.max(p.stopLoss ?? 0, p.currentMarketPrice * 0.9).toFixed(2));
+    await fetch('/api/orders/modify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ positionId: p.positionId, stopLoss: trailed }),
+    });
+    await load();
+  };
+
   const toggleKillSwitch = async () => {
     await fetch('/api/settings', {
       method: 'PUT',
@@ -113,6 +123,13 @@ export default function PositionsPage() {
                         className="rounded border border-cyan-500/40 px-2 py-1 text-[11px] text-cyan-300"
                       >
                         SL to BE
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applyTrailingStop(p)}
+                        className="rounded border border-emerald-500/40 px-2 py-1 text-[11px] text-emerald-300"
+                      >
+                        Trail SL
                       </button>
                       <button
                         type="button"

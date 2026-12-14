@@ -84,4 +84,39 @@ describe('Capital & Risk Engine', () => {
     expect(res.decision).toBe('NO_TRADE');
     expect(res.blockedReason).toContain('Invalid stop loss');
   });
+
+  it('steps down permissibleLots when estimated brokerage & charges push stop loss over risk cap', () => {
+    // raw+slippage = 2932.5 <= 2960, plus ~₹57 charges = ~2989.5 > 2960 -> steps down to 0
+    const boundaryOneLot = calculatePositionSizing({
+      index: 'NIFTY 50',
+      optionPremiumInr: 100,
+      stopLossPremiumInr: 61,
+      targetPremiumInr: 150,
+      lotSize: 75,
+      slippagePct: 0.05,
+      settings: {
+        ...DEFAULT_RISK_SETTINGS,
+        maxRiskPerTradeInr: 2960,
+      },
+    });
+    expect(boundaryOneLot.permissibleLots).toBe(0);
+    expect(boundaryOneLot.decision).toBe('NO_TRADE');
+
+    // raw+slippage for 2 lots = 5865 <= 5900, charges push 2 lots > 5900 -> steps down to 1 lot!
+    const stepDownToOne = calculatePositionSizing({
+      index: 'NIFTY 50',
+      optionPremiumInr: 100,
+      stopLossPremiumInr: 61,
+      targetPremiumInr: 150,
+      lotSize: 75,
+      slippagePct: 0.05,
+      settings: {
+        ...DEFAULT_RISK_SETTINGS,
+        maxRiskPerTradeInr: 5900,
+      },
+    });
+    expect(stepDownToOne.decision).toBe('ALLOW_TRADE');
+    expect(stepDownToOne.permissibleLots).toBe(1);
+    expect(stepDownToOne.potentialLossAtStopInr).toBeLessThanOrEqual(5900);
+  });
 });

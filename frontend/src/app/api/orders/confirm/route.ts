@@ -6,7 +6,7 @@ import {
   getBrokerAdapter,
 } from '@/lib/server/brokers/registry';
 import { requireAuthorizedRequest } from '@/lib/server/http';
-import { appendAuditLog, getServerState } from '@/lib/server/store';
+import { appendAuditLog, getServerState, syncMockBrokerFunds } from '@/lib/server/store';
 import { computeOrderApprovalHash } from '@/lib/server/orderHash';
 
 const ConfirmOrderSchema = z.object({
@@ -229,6 +229,7 @@ export async function POST(req: NextRequest) {
     }
   }
 
+  syncMockBrokerFunds();
   appendAuditLog(
     'ORDER_CONFIRMED',
     `Confirmed ${order.side} ${order.quantity} ${order.tradingSymbol} @ ₹${fillPrice}`,

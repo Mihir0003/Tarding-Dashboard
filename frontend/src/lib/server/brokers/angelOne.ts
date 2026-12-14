@@ -382,7 +382,72 @@ export class AngelOneBrokerAdapter implements IBrokerAdapter {
   }
 
   async getPositions(): Promise<PositionRecord[]> {
-    return getServerState().livePositions.filter((p) => p.brokerId === 'angel_one');
+    if (!this.accessToken) return [];
+    try {
+      const res = await this.fetchFn(
+        `${ANGEL_ONE_BASE}/rest/secure/angelbroking/order/v1/getPosition`,
+        {
+          headers: this.headers(),
+          signal: AbortSignal.timeout(5000),
+        },
+      );
+      if (!res.ok) return [];
+      const json = (await res.json()) as {
+        data?: Array<{
+          tradingsymbol?: string;
+          symboltoken?: string;
+          exchange?: string;
+          netqty?: string;
+          buyavgprice?: string;
+          ltp?: string;
+          pnl?: string;
+          realised?: string;
+          unrealised?: string;
+          strikeprice?: string;
+          expirydate?: string;
+          optiontype?: string;
+          lotsize?: string;
+        }>;
+      };
+      const rows = json.data ?? [];
+      return rows
+        .filter((r) => r.tradingsymbol && Number(r.netqty ?? 0) !== 0)
+        .map((r) => {
+          const sym = r.tradingsymbol!;
+          const qty = Math.abs(Number(r.netqty ?? 0));
+          const avg = Number(r.buyavgprice ?? 0);
+          const ltp = Number(r.ltp ?? avg);
+          return {
+            positionId: `angel-${r.symboltoken ?? sym}`,
+            brokerId: 'angel_one' as const,
+            executionMode: 'CONFIRMED_LIVE' as const,
+            strategySource: 'technical_combined' as const,
+            index: sym.includes('SENSEX') ? ('SENSEX' as const) : ('NIFTY 50' as const),
+            exchange: r.exchange === 'BFO' ? ('BFO' as const) : ('NFO' as const),
+            tradingSymbol: sym,
+            instrumentToken: r.symboltoken ?? sym,
+            strike: Number(r.strikeprice ?? 0),
+            expiry: r.expirydate ?? '',
+            optionType: r.optiontype === 'PE' || sym.endsWith('PE') ? ('PE' as const) : ('CE' as const),
+            lotSize: Math.max(1, Number(r.lotsize ?? 1)),
+            filledQuantity: qty,
+            remainingQuantity: qty,
+            averageEntryPrice: avg,
+            currentMarketPrice: ltp,
+            unrealizedPnlInr: Number(r.unrealised ?? (ltp - avg) * qty),
+            realizedPnlInr: Number(r.realised ?? 0),
+            stopLoss: null,
+            stopLossStatus: 'NONE' as const,
+            target1: null,
+            target2: null,
+            targetStatus: 'NONE' as const,
+            openedAtUtc: new Date().toISOString(),
+            isSimulated: false,
+          };
+        });
+    } catch {
+      return getServerState().livePositions.filter((p) => p.brokerId === 'angel_one');
+    }
   }
 
   async getOrders(): Promise<OrderTicket[]> {

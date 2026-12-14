@@ -16,6 +16,29 @@ export async function requireAuthorizedRequest(
     };
   }
 
+  // CSRF defense-in-depth for mutating requests when browser Origin header is present
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    const origin = req.headers.get('origin');
+    const host = req.headers.get('host');
+    if (origin && host) {
+      try {
+        const originHost = new URL(origin).host;
+        if (originHost !== host) {
+          return {
+            error: NextResponse.json(
+              { error: 'Cross-origin mutating request rejected (CSRF check).' },
+              { status: 403 },
+            ),
+          };
+        }
+      } catch {
+        return {
+          error: NextResponse.json({ error: 'Invalid Origin header.' }, { status: 403 }),
+        };
+      }
+    }
+  }
+
   const user = await getServerSession();
   if (!user) {
     return {

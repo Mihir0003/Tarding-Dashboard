@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { IndexSymbolSchema, InstrumentMetadata } from '@liquidity-intelligence/shared-types';
 import { getDemoOptionChain } from '@liquidity-intelligence/strategy-engine';
+import { getBrokerAdapter } from '@/lib/server/brokers/registry';
 import { requireAuthorizedRequest } from '@/lib/server/http';
+import { getServerState } from '@/lib/server/store';
 
 export async function GET(req: NextRequest) {
   const auth = await requireAuthorizedRequest(req, 'market-instruments');
@@ -11,6 +13,20 @@ export async function GET(req: NextRequest) {
   const parsedIndex = IndexSymbolSchema.safeParse(indexRaw);
   if (!parsedIndex.success) {
     return NextResponse.json({ error: 'Invalid index.' }, { status: 400 });
+  }
+
+  const state = getServerState();
+  if (state.activeMarketDataProvider === 'angel_one') {
+    const liveInstruments = await getBrokerAdapter('angel_one')
+      .getInstruments(parsedIndex.data)
+      .catch(() => []);
+    if (liveInstruments.length > 0) {
+      return NextResponse.json({
+        index: parsedIndex.data,
+        isSimulated: false,
+        instruments: liveInstruments,
+      });
+    }
   }
 
   const chain = getDemoOptionChain(parsedIndex.data);

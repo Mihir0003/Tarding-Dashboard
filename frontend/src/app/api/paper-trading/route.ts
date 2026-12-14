@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { requireAuthorizedRequest } from '@/lib/server/http';
-import { appendAuditLog, getServerState, resetDemoState } from '@/lib/server/store';
+import { appendAuditLog, getServerState, resetDemoState, syncMockBrokerFunds } from '@/lib/server/store';
 
 const PaperActionSchema = z.object({
   action: z.enum(['RESET_DEMO', 'PARTIAL_EXIT', 'COMPLETE_EXIT', 'MOVE_SL_BREAKEVEN']),
@@ -113,6 +113,7 @@ export async function POST(req: NextRequest) {
     });
   }
 
+  syncMockBrokerFunds();
   return NextResponse.json({
     positions: state.paperPositions,
     journal: state.journal,

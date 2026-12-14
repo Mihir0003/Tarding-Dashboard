@@ -124,35 +124,46 @@ export function calculatePositionSizing(rawInput: PositionSizingInput): Position
     Math.min(effectiveCapitalPool, remainingIndexExposure) / perLotCapital,
   );
   const riskAdjustedLots = Math.floor(perTradeRiskCap / perLotRiskWithSlippage);
-  const permissibleLots = Math.max(0, Math.min(affordableLots, riskAdjustedLots));
+  let permissibleLots = Math.max(0, Math.min(affordableLots, riskAdjustedLots));
+
+  let quantity = 0;
+  let requiredPremiumInr = 0;
+  let estimatedSlippageInr = 0;
+  let stopCharges = { brokerageInr: 0, taxesAndChargesInr: 0 };
+  let targetCharges = { brokerageInr: 0, taxesAndChargesInr: 0 };
+  let potentialLossAtStopInr = 0;
+
+  // Step down permissibleLots if statutory charges + slippage push total stop loss above perTradeRiskCap
+  while (permissibleLots >= 1) {
+    quantity = permissibleLots * lotSize;
+    requiredPremiumInr = Number((quantity * optionPremiumInr).toFixed(2));
+    const stopExitTurnover = quantity * stopLossPremiumInr;
+    const targetExitTurnover = quantity * targetPremiumInr;
+    estimatedSlippageInr = Number((quantity * estimatedSlippagePerUnit * 2).toFixed(2));
+    stopCharges = estimateOptionTradeCharges(requiredPremiumInr, stopExitTurnover);
+    targetCharges = estimateOptionTradeCharges(requiredPremiumInr, targetExitTurnover);
+    potentialLossAtStopInr = Number(
+      (
+        quantity * riskPerUnit +
+        stopCharges.brokerageInr +
+        stopCharges.taxesAndChargesInr +
+        estimatedSlippageInr
+      ).toFixed(2),
+    );
+    if (potentialLossAtStopInr <= perTradeRiskCap) {
+      break;
+    }
+    permissibleLots -= 1;
+  }
 
   if (permissibleLots < 1) {
     const reason =
       affordableLots < 1
         ? `Insufficient capital or index exposure for 1 lot (requires ₹${perLotCapital.toFixed(2)}, available pool ₹${Math.min(effectiveCapitalPool, remainingIndexExposure).toFixed(2)}).`
-        : `1 lot risk at stop (₹${perLotRiskWithSlippage.toFixed(2)}) exceeds allowed risk budget (₹${perTradeRiskCap.toFixed(2)}).`;
+        : `1 lot risk at stop including estimated charges (₹${(potentialLossAtStopInr || perLotRiskWithSlippage).toFixed(2)}) exceeds allowed risk budget (₹${perTradeRiskCap.toFixed(2)}).`;
     return buildBlockedResult(effectiveCapitalPool, reason);
   }
 
-  const quantity = permissibleLots * lotSize;
-  const requiredPremiumInr = Number((quantity * optionPremiumInr).toFixed(2));
-  const stopExitTurnover = quantity * stopLossPremiumInr;
-  const targetExitTurnover = quantity * targetPremiumInr;
-  const estimatedSlippageInr = Number((quantity * estimatedSlippagePerUnit * 2).toFixed(2));
-
-  const stopCharges = estimateOptionTradeCharges(requiredPremiumInr, stopExitTurnover);
-  const targetCharges = estimateOptionTradeCharges(requiredPremiumInr, targetExitTurnover);
-
-  const potentialLossAtStopInr = Number(
-    (
-      quantity * riskPerUnit +
-      stopCharges.brokerageInr +
-      stopCharges.taxesAndChargesInr +
-      estimatedSlippageInr
-    ).toFixed(2),
-  );
-
-  // Re-check if charges push 1+ lots past risk budget; step down lots if needed
   const rewardPerUnit = Math.max(0, targetPremiumInr - optionPremiumInr);
   const conditionalTargetProfitInr = Number(
     Math.max(
