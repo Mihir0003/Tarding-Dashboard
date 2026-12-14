@@ -19,11 +19,23 @@ interface ComplianceChecklist {
   blockers: string[];
 }
 
+interface BrokerCapabilitiesView {
+  supportsLiveQuotes: boolean;
+  supportsHistoricalCandles: boolean;
+  supportsOptionChain: boolean;
+  supportsNativeStopLoss: boolean;
+  supportsTrailingStop: boolean;
+  supportsOrderModify: boolean;
+  supportsPartialExit: boolean;
+  notes?: string;
+}
+
 export default function BrokersPage() {
   const [brokers, setBrokers] = useState<BrokerAccountSummary[]>([]);
   const [activeBroker, setActiveBroker] = useState<BrokerId>('mock');
   const [activeDataProvider, setActiveDataProvider] = useState<BrokerId>('mock');
   const [compliance, setCompliance] = useState<Record<'groww' | 'angel_one', ComplianceChecklist> | null>(null);
+  const [capabilities, setCapabilities] = useState<Record<BrokerId, BrokerCapabilitiesView> | null>(null);
   const [message, setMessage] = useState<string | null>(null);
 
   const loadBrokers = async () => {
@@ -34,6 +46,7 @@ export default function BrokersPage() {
       setActiveBroker(d.activeExecutionBroker ?? 'mock');
       setActiveDataProvider(d.activeMarketDataProvider ?? 'mock');
       setCompliance(d.compliance ?? null);
+      setCapabilities(d.capabilities ?? null);
     }
   };
 
@@ -136,6 +149,20 @@ export default function BrokersPage() {
               <p className="rounded bg-[var(--bg-panel-elevated)] p-2 text-[11px] text-[var(--text-secondary)]">
                 {b.notes}
               </p>
+
+              {capabilities?.[b.brokerId] && (
+                <div className="rounded border border-[var(--border-subtle)] p-2 text-[11px] space-y-1">
+                  <div className="font-semibold text-[var(--text-secondary)]">Supported API Capabilities</div>
+                  <div className="grid grid-cols-2 gap-1 text-[10px]">
+                    <span>Quotes: {capabilities[b.brokerId].supportsLiveQuotes ? 'YES' : 'NO'}</span>
+                    <span>Candles: {capabilities[b.brokerId].supportsHistoricalCandles ? 'YES' : 'NO'}</span>
+                    <span>Option Chain: {capabilities[b.brokerId].supportsOptionChain ? 'YES' : 'NO'}</span>
+                    <span>Native SL: {capabilities[b.brokerId].supportsNativeStopLoss ? 'YES' : 'NO'}</span>
+                    <span>Trailing Stop: {capabilities[b.brokerId].supportsTrailingStop ? 'YES' : 'UNSUPPORTED'}</span>
+                    <span>Modify/Partial: {capabilities[b.brokerId].supportsOrderModify ? 'YES' : 'NO'}</span>
+                  </div>
+                </div>
+              )}
 
               <div className="flex gap-2 pt-1">
                 <button

@@ -11,11 +11,15 @@ export async function GET(req: NextRequest) {
   if ('error' in auth) return auth.error;
 
   const state = getServerState();
+  const mockAdapter = getBrokerAdapter('mock');
+  const growwAdapter = getBrokerAdapter('groww');
+  const angelAdapter = getBrokerAdapter('angel_one');
+
   const [mockStatus, growwStatus, angelStatus, growwCompliance, angelCompliance] =
     await Promise.all([
-      getBrokerAdapter('mock').getStatus(),
-      getBrokerAdapter('groww').getStatus(),
-      getBrokerAdapter('angel_one').getStatus(),
+      mockAdapter.getStatus(),
+      growwAdapter.getStatus(),
+      angelAdapter.getStatus(),
       evaluateLiveComplianceChecklist({ brokerId: 'groww' }),
       evaluateLiveComplianceChecklist({ brokerId: 'angel_one' }),
     ]);
@@ -28,6 +32,11 @@ export async function GET(req: NextRequest) {
     executionMode: state.executionMode,
     emergencyKillSwitch: state.emergencyKillSwitch,
     brokers: state.brokers,
+    capabilities: {
+      mock: mockAdapter.getCapabilities(),
+      groww: growwAdapter.getCapabilities(),
+      angel_one: angelAdapter.getCapabilities(),
+    },
     compliance: {
       groww: growwCompliance,
       angel_one: angelCompliance,

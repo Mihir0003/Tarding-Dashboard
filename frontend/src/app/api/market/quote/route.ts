@@ -4,18 +4,39 @@ import {
   getDemoGlobalIntelligence,
   getDemoQuote,
 } from '@liquidity-intelligence/strategy-engine';
+import { isDemoModeEnabled } from '@/lib/server/auth';
 import { getBrokerAdapter } from '@/lib/server/brokers/registry';
 import { requireAuthorizedRequest } from '@/lib/server/http';
 import { getServerState } from '@/lib/server/store';
 
-async function resolveQuote(index: IndexSymbol): Promise<MarketQuote> {
+async function resolveQuote(index: IndexSymbol): Promise<
+  { ok: true; quote: MarketQuote } | { ok: false; error: string }
+> {
   const state = getServerState();
-  if (state.activeMarketDataProvider !== 'mock') {
-    const adapter = getBrokerAdapter(state.activeMarketDataProvider);
-    const live = await adapter.getQuote(index).catch(() => null);
-    if (live) return live;
+  const provider = state.activeMarketDataProvider;
+  const allowDemo = isDemoModeEnabled() && provider === 'mock';
+
+  if (allowDemo) {
+    return { ok: true, quote: getDemoQuote(index) };
   }
-  return getDemoQuote(index);
+
+  if (provider === 'mock') {
+    return {
+      ok: false,
+      error: 'Demo Mode is disabled and no live market data provider is selected.',
+    };
+  }
+
+  const adapter = getBrokerAdapter(provider);
+  const live = await adapter.getQuote(index).catch(() => null);
+  if (live) {
+    return { ok: true, quote: live };
+  }
+
+  return {
+    ok: false,
+    error: `Live market data provider (${provider}) failed or is unauthenticated. Silent demo fallback is disabled.`,
+  };
 }
 
 export async function GET(req: NextRequest) {
@@ -24,15 +45,29 @@ export async function GET(req: NextRequest) {
 
   const indexParam = req.nextUrl.searchParams.get('index') ?? 'NIFTY 50';
   const includeGlobal = req.nextUrl.searchParams.get('global') === 'true';
+  const state = getServerState();
+  const allowDemo = isDemoModeEnabled() && state.activeMarketDataProvider === 'mock';
 
   if (indexParam === 'BOTH') {
     const [nifty, sensex] = await Promise.all([
       resolveQuote('NIFTY 50'),
       resolveQuote('SENSEX'),
     ]);
+    if (!nifty.ok || !sensex.ok) {
+      return NextResponse.json(
+        {
+          status: 'DATA_UNAVAILABLE',
+          freshness: 'STALE',
+          isSimulated: false,
+          error: !nifty.ok ? nifty.error : !sensex.ok ? sensex.error : 'DATA_UNAVAILABLE',
+          quotes: [],
+        },
+        { status: 503 },
+      );
+    }
     return NextResponse.json({
-      quotes: [nifty, sensex],
-      globalIntelligence: includeGlobal ? getDemoGlobalIntelligence() : undefined,
+      quotes: [nifty.quote, sensex.quote],
+      globalIntelligence: includeGlobal && allowDemo ? getDemoGlobalIntelligence() : undefined,
     });
   }
 
@@ -41,8 +76,22 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: 'Invalid index. Use NIFTY 50, SENSEX, or BOTH.' }, { status: 400 });
   }
 
+  const res = await resolveQuote(parsed.data);
+  if (!res.ok) {
+    return NextResponse.json(
+      {
+        status: 'DATA_UNAVAILABLE',
+        freshness: 'STALE',
+        isSimulated: false,
+        error: res.error,
+        quote: null,
+      },
+      { status: 503 },
+    );
+  }
+
   return NextResponse.json({
-    quote: await resolveQuote(parsed.data),
-    globalIntelligence: includeGlobal ? getDemoGlobalIntelligence() : undefined,
+    quote: res.quote,
+    globalIntelligence: includeGlobal && allowDemo ? getDemoGlobalIntelligence() : undefined,
   });
 }

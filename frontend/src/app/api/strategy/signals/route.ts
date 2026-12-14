@@ -9,6 +9,8 @@ import {
   generateTradingSignal,
   getDemoOptionChain,
 } from '@liquidity-intelligence/strategy-engine';
+import { isDemoModeEnabled } from '@/lib/server/auth';
+import { getBrokerAdapter } from '@/lib/server/brokers/registry';
 import { requireAuthorizedRequest } from '@/lib/server/http';
 import { checkPineSourceFiles, getServerState } from '@/lib/server/store';
 
@@ -27,10 +29,13 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: 'Invalid timeframe or strategyMode.' }, { status: 400 });
   }
 
-  const indices = indexRaw && indexRaw !== 'BOTH'
-    ? [IndexSymbolSchema.parse(indexRaw)]
-    : (['NIFTY 50', 'SENSEX'] as const);
+  const indices =
+    indexRaw && indexRaw !== 'BOTH'
+      ? [IndexSymbolSchema.parse(indexRaw)]
+      : (['NIFTY 50', 'SENSEX'] as const);
 
+  const provider = state.activeMarketDataProvider;
+  const allowDemo = isDemoModeEnabled() && provider === 'mock';
   const pineFiles = checkPineSourceFiles();
   const activeBroker = state.brokers.find(
     (b) => b.brokerId === state.activeExecutionBroker,
@@ -38,24 +43,47 @@ export async function GET(req: NextRequest) {
   const latestValidInstruction =
     state.extractedInstructions.find((i) => i.validationStatus === 'VALID') ?? null;
 
-  const signals = indices.map((idx) =>
-    generateTradingSignal({
-      index: idx,
-      timeframe: tf.data,
-      strategyMode: mode.data,
-      candles: generateDemoCandles(idx, tf.data, 140),
-      htfCandles: generateDemoCandles(idx, state.strategySettings.higherTimeframe, 80),
-      dataFreshness: 'DEMO',
-      optionChain: getDemoOptionChain(idx),
-      riskSettings: state.riskSettings,
-      brokerFundsInr: activeBroker?.availableFundsInr,
-      latestStreamInstruction: latestValidInstruction,
-      indicatorsConfig: state.indicators,
-      combinedSettings: state.strategySettings,
-      ...pineFiles,
-      indiaVix: 13.65,
+  const signals = await Promise.all(
+    indices.map(async (idx) => {
+      const candles = allowDemo
+        ? generateDemoCandles(idx, tf.data, 140)
+        : await getBrokerAdapter(provider)
+            .getCandles(idx, tf.data, 140)
+            .catch(() => []);
+      const htfCandles = allowDemo
+        ? generateDemoCandles(idx, state.strategySettings.higherTimeframe, 80)
+        : await getBrokerAdapter(provider)
+            .getCandles(idx, state.strategySettings.higherTimeframe, 80)
+            .catch(() => []);
+      const optionChain = allowDemo
+        ? getDemoOptionChain(idx)
+        : await getBrokerAdapter(provider)
+            .getOptionChain(idx)
+            .catch(() => null);
+      const dataFreshness = allowDemo
+        ? 'DEMO'
+        : candles.length >= 30 && optionChain
+          ? 'LIVE'
+          : 'STALE';
+
+      return generateTradingSignal({
+        index: idx,
+        timeframe: tf.data,
+        strategyMode: mode.data,
+        candles,
+        htfCandles,
+        dataFreshness,
+        optionChain,
+        riskSettings: state.riskSettings,
+        brokerFundsInr: activeBroker?.availableFundsInr,
+        latestStreamInstruction: latestValidInstruction,
+        indicatorsConfig: state.indicators,
+        combinedSettings: state.strategySettings,
+        ...pineFiles,
+        indiaVix: allowDemo ? 13.65 : null,
+      });
     }),
   );
 
-  return NextResponse.json({ signals, isSimulated: true });
+  return NextResponse.json({ signals, isSimulated: allowDemo });
 }

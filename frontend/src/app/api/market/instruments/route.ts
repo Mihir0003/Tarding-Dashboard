@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { IndexSymbolSchema, InstrumentMetadata } from '@liquidity-intelligence/shared-types';
 import { getDemoOptionChain } from '@liquidity-intelligence/strategy-engine';
+import { isDemoModeEnabled } from '@/lib/server/auth';
 import { getBrokerAdapter } from '@/lib/server/brokers/registry';
 import { requireAuthorizedRequest } from '@/lib/server/http';
 import { getServerState } from '@/lib/server/store';
@@ -16,8 +17,10 @@ export async function GET(req: NextRequest) {
   }
 
   const state = getServerState();
-  if (state.activeMarketDataProvider === 'angel_one') {
-    const liveInstruments = await getBrokerAdapter('angel_one')
+  const provider = state.activeMarketDataProvider;
+
+  if (provider !== 'mock') {
+    const liveInstruments = await getBrokerAdapter(provider)
       .getInstruments(parsedIndex.data)
       .catch(() => []);
     if (liveInstruments.length > 0) {
@@ -27,6 +30,29 @@ export async function GET(req: NextRequest) {
         instruments: liveInstruments,
       });
     }
+    return NextResponse.json(
+      {
+        index: parsedIndex.data,
+        status: 'DATA_UNAVAILABLE',
+        isSimulated: false,
+        error: `Live instrument master unavailable from provider (${provider}).`,
+        instruments: [],
+      },
+      { status: 503 },
+    );
+  }
+
+  if (!isDemoModeEnabled()) {
+    return NextResponse.json(
+      {
+        index: parsedIndex.data,
+        status: 'DATA_UNAVAILABLE',
+        isSimulated: false,
+        error: 'Demo Mode is disabled and no live market data provider is selected.',
+        instruments: [],
+      },
+      { status: 503 },
+    );
   }
 
   const chain = getDemoOptionChain(parsedIndex.data);

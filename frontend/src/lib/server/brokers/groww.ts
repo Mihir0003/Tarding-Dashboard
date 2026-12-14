@@ -9,7 +9,12 @@ import {
   PositionRecord,
 } from '@liquidity-intelligence/shared-types';
 import { getServerState } from '../store';
-import { BrokerOrderResult, IBrokerAdapter } from './types';
+import {
+  BrokerAccountProfile,
+  BrokerCapabilities,
+  BrokerOrderResult,
+  IBrokerAdapter,
+} from './types';
 
 export const GROWW_API_BASE = 'https://api.groww.in';
 
@@ -42,6 +47,45 @@ export class GrowwBrokerAdapter implements IBrokerAdapter {
     this.apiKey = cfg.apiKey ?? process.env.GROWW_API_KEY ?? '';
     this.accessToken = cfg.accessToken ?? process.env.GROWW_ACCESS_TOKEN ?? '';
     this.fetchFn = cfg.fetchImpl ?? fetch;
+  }
+
+  getCapabilities(): BrokerCapabilities {
+    return {
+      supportsLiveQuotes: true,
+      supportsHistoricalCandles: false,
+      supportsOptionChain: false,
+      supportsNativeStopLoss: true,
+      supportsTrailingStop: false,
+      supportsOrderModify: true,
+      supportsPartialExit: true,
+      notes:
+        'Groww Trade API v1 supports quotes, funds, positions, orders, SL/SL-M modify, and cancel. Historical F&O candles, option chain Greeks, and broker-native trailing stops require verified data feed or Angel One SmartAPI.',
+    };
+  }
+
+  async getAccountProfile(): Promise<BrokerAccountProfile> {
+    if (!this.accessToken) {
+      return { clientId: null, name: null, segments: [] };
+    }
+    try {
+      const res = await this.fetchFn(`${GROWW_API_BASE}/v1/user/detail`, {
+        headers: this.headers(),
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!res.ok) {
+        return { clientId: null, name: null, segments: ['FNO'] };
+      }
+      const json = (await res.json()) as {
+        payload?: { ucc?: string; client_id?: string; name?: string };
+      };
+      return {
+        clientId: json.payload?.ucc ?? json.payload?.client_id ?? null,
+        name: json.payload?.name ?? null,
+        segments: ['CASH', 'FNO'],
+      };
+    } catch {
+      return { clientId: null, name: null, segments: ['FNO'] };
+    }
   }
 
   private headers(): Record<string, string> {
@@ -292,7 +336,104 @@ export class GrowwBrokerAdapter implements IBrokerAdapter {
   }
 
   async getOrders(): Promise<OrderTicket[]> {
-    return getServerState().liveOrders.filter((o) => o.brokerId === 'groww');
+    const localOrders = getServerState().liveOrders.filter((o) => o.brokerId === 'groww');
+    if (!this.accessToken) return localOrders;
+    try {
+      const res = await this.fetchFn(`${GROWW_API_BASE}/v1/order/list?segment=FNO&page=0&page_size=50`, {
+        headers: this.headers(),
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!res.ok) return localOrders;
+      const json = (await res.json()) as {
+        payload?: {
+          order_list?: Array<{
+            groww_order_id?: string;
+            order_reference_id?: string;
+            trading_symbol?: string;
+            exchange?: string;
+            transaction_type?: string;
+            order_type?: string;
+            quantity?: number;
+            price?: number;
+            trigger_price?: number;
+            filled_quantity?: number;
+            average_fill_price?: number;
+            order_status?: string;
+            created_at?: string;
+          }>;
+        };
+      };
+      const items = json.payload?.order_list ?? [];
+      if (items.length === 0) return localOrders;
+      return items.map((row) => {
+        const rawStatus = (row.order_status ?? 'OPEN').toUpperCase();
+        const mappedStatus: OrderTicket['status'] =
+          rawStatus === 'EXECUTED' || rawStatus === 'FILLED'
+            ? 'FILLED'
+            : rawStatus === 'CANCELLED'
+              ? 'CANCELLED'
+              : rawStatus === 'REJECTED'
+                ? 'REJECTED'
+                : 'OPEN';
+        const sym = row.trading_symbol ?? 'NIFTY';
+        return {
+          orderId: row.order_reference_id ?? row.groww_order_id ?? sym,
+          brokerOrderId: row.groww_order_id ?? null,
+          idempotencyKey: row.order_reference_id ?? row.groww_order_id ?? sym,
+          approvalHash: '',
+          brokerId: 'groww',
+          executionMode: 'CONFIRMED_LIVE',
+          strategySource: 'technical_combined',
+          index: sym.includes('SENSEX') ? 'SENSEX' : 'NIFTY 50',
+          exchange: row.exchange === 'BSE' ? 'BFO' : 'NFO',
+          tradingSymbol: sym,
+          instrumentToken: sym,
+          strike: 0,
+          expiry: '',
+          optionType: sym.endsWith('PE') ? 'PE' : 'CE',
+          lots: 1,
+          lotSize: 1,
+          quantity: Math.max(1, Number(row.quantity ?? 1)),
+          filledQuantity: Number(row.filled_quantity ?? 0),
+          averageFillPrice:
+            typeof row.average_fill_price === 'number' ? row.average_fill_price : null,
+          side: row.transaction_type === 'SELL' ? 'SELL' : 'BUY',
+          orderType: (row.order_type === 'LIMIT' || row.order_type === 'SL' || row.order_type === 'SL-M'
+            ? row.order_type
+            : 'MARKET') as OrderTicket['orderType'],
+          limitPrice: typeof row.price === 'number' ? row.price : null,
+          triggerPrice: typeof row.trigger_price === 'number' ? row.trigger_price : null,
+          stopLoss: null,
+          target1: null,
+          target2: null,
+          status: mappedStatus,
+          confirmationExpiresAtUtc: new Date().toISOString(),
+          createdAtUtc: row.created_at ?? new Date().toISOString(),
+          updatedAtUtc: new Date().toISOString(),
+          estimatedChargesInr: 0,
+          rejectionReason: mappedStatus === 'REJECTED' ? `Groww order ${rawStatus}` : null,
+          checks: {
+            userAuthenticated: true,
+            brokerConnected: true,
+            quoteFresh: true,
+            instrumentVerified: true,
+            riskApproved: true,
+            dailyLossOk: true,
+            duplicateChecked: true,
+            explicitApproved: true,
+            liveKillSwitchAllows: process.env.LIVE_TRADING_ENABLED === 'true',
+          },
+          isSimulated: false,
+        };
+      });
+    } catch {
+      return localOrders;
+    }
+  }
+
+  async getTradeBook(): Promise<OrderTicket[]> {
+    const orders = await this.getOrders();
+    return orders.filter((o) => o.status === 'FILLED' || o.filledQuantity > 0);
   }
 
   async placeOrder(ticket: OrderTicket): Promise<BrokerOrderResult> {

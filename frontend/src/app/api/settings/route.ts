@@ -9,7 +9,7 @@ import {
 } from '@liquidity-intelligence/shared-types';
 import { isLiveTradingKillSwitchActive } from '@/lib/server/auth';
 import { requireAuthorizedRequest } from '@/lib/server/http';
-import { appendAuditLog, getServerState } from '@/lib/server/store';
+import { appendAuditLog, getServerState, persistServerState } from '@/lib/server/store';
 
 const UpdateSettingsSchema = z.object({
   executionMode: ExecutionModeSchema.optional(),
@@ -78,6 +78,8 @@ export async function PUT(req: NextRequest) {
   if (parsed.data.indicators) {
     state.indicators = parsed.data.indicators;
   }
+
+  await persistServerState();
 
   return NextResponse.json({
     executionMode: state.executionMode,

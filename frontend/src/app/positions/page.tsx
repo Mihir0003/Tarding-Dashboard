@@ -1,17 +1,29 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { PositionRecord } from '@liquidity-intelligence/shared-types';
+import { BrokerId, PositionRecord } from '@liquidity-intelligence/shared-types';
 import { Panel } from '@/components/StatusBadges';
+
+interface CapabilityMap {
+  supportsTrailingStop?: boolean;
+  supportsOrderModify?: boolean;
+  supportsPartialExit?: boolean;
+}
 
 export default function PositionsPage() {
   const [positions, setPositions] = useState<PositionRecord[]>([]);
   const [killSwitch, setKillSwitch] = useState(false);
+  const [capabilities, setCapabilities] = useState<Record<BrokerId, CapabilityMap>>({
+    mock: { supportsTrailingStop: true, supportsOrderModify: true, supportsPartialExit: true },
+    groww: { supportsTrailingStop: false, supportsOrderModify: true, supportsPartialExit: true },
+    angel_one: { supportsTrailingStop: false, supportsOrderModify: true, supportsPartialExit: true },
+  });
 
   const load = async () => {
-    const [pRes, sRes] = await Promise.all([
+    const [pRes, sRes, bRes] = await Promise.all([
       fetch('/api/brokers/positions'),
       fetch('/api/settings'),
+      fetch('/api/brokers/status'),
     ]);
     if (pRes.ok) {
       const p = await pRes.json();
@@ -20,6 +32,10 @@ export default function PositionsPage() {
     if (sRes.ok) {
       const s = await sRes.json();
       setKillSwitch(Boolean(s.emergencyKillSwitch));
+    }
+    if (bRes.ok) {
+      const b = await bRes.json();
+      if (b.capabilities) setCapabilities(b.capabilities);
     }
   };
 
@@ -127,9 +143,21 @@ export default function PositionsPage() {
                       <button
                         type="button"
                         onClick={() => applyTrailingStop(p)}
-                        className="rounded border border-emerald-500/40 px-2 py-1 text-[11px] text-emerald-300"
+                        disabled={capabilities[p.brokerId]?.supportsTrailingStop === false}
+                        title={
+                          capabilities[p.brokerId]?.supportsTrailingStop === false
+                            ? 'Broker-native trailing stop unsupported for this broker adapter'
+                            : 'Adjust stop loss dynamically'
+                        }
+                        className={`rounded border px-2 py-1 text-[11px] ${
+                          capabilities[p.brokerId]?.supportsTrailingStop === false
+                            ? 'cursor-not-allowed border-[var(--border-subtle)] text-[var(--text-secondary)] opacity-50'
+                            : 'border-emerald-500/40 text-emerald-300'
+                        }`}
                       >
-                        Trail SL
+                        {capabilities[p.brokerId]?.supportsTrailingStop === false
+                          ? 'Trail SL (Unsupported)'
+                          : 'Trail SL'}
                       </button>
                       <button
                         type="button"

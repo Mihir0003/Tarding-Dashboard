@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { requireAuthorizedRequest } from '@/lib/server/http';
-import { appendAuditLog, getServerState } from '@/lib/server/store';
+import { appendAuditLog, getServerState, persistServerState } from '@/lib/server/store';
 
 const ModifySchema = z.object({
   orderId: z.string().optional(),
@@ -38,6 +38,7 @@ export async function POST(req: NextRequest) {
       `Updated SL on ${pos.tradingSymbol} to ₹${pos.stopLoss}`,
       auth.user.email,
     );
+    await persistServerState();
     return NextResponse.json({ position: pos });
   }
 
@@ -50,6 +51,7 @@ export async function POST(req: NextRequest) {
     if (parsed.data.stopLoss !== undefined) order.stopLoss = parsed.data.stopLoss;
     order.updatedAtUtc = new Date().toISOString();
     appendAuditLog('ORDER_MODIFY', `Modified order ${order.orderId}`, auth.user.email);
+    await persistServerState();
     return NextResponse.json({ order });
   }
 

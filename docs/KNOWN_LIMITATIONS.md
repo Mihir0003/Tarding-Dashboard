@@ -1,12 +1,9 @@
-# Known Limitations
+# Known Limitations & Remaining Blockers
 
-1. **Missing Original Pine Script Source Files**:
-   - `strategies/pine/liquidity-hunter.pine` (*Liquidity Hunter | Clean Signals* by ReubenMiles) and `strategies/pine/htf-sweep-cisd.pine` (*HTF Sweep CISD Setups* by WillyAlgoTrader v1.7.1) are not present in the repository. Exact Pine logic is not fabricated; those modes remain explicitly blocked (`PENDING_PINE_SOURCE`).
-2. **Demo / Simulated Market Data**:
-   - Without live Groww or Angel One credentials, all quotes, candles, option chains, and global intelligence figures come from the deterministic Demo generator and are explicitly labelled `DEMO` / `isSimulated: true`.
-3. **YouTube Audio / Caption Access**:
-   - Embedding a public YouTube stream does not expose raw audio or live caption APIs. Automated audio/caption extraction requires an authorized external transcription or creator feed.
-4. **Live Broker Execution Locked**:
-   - `LIVE_TRADING_ENABLED` defaults to `false`. Live orders require verified broker API access (Groww API subscription if applicable; Angel One SmartAPI + TOTP + whitelisted static IP) and regulatory compliance verification.
-5. **In-Memory Demo State**:
-   - When running without Supabase credentials (`NEXT_PUBLIC_DEMO_MODE=true`), server-side paper orders, positions, and stream events live in process memory (`globalThis`) and reset on server restart. Connecting Supabase persists state across restarts.
+1. **Missing Original Pine Script Source Files**: `strategies/pine/liquidity-hunter.pine` and `strategies/pine/htf-sweep-cisd.pine` are not present in the workspace. Strategy signals fall back safely to `NO_TRADE` / `WAIT` (with `PENDING_PINE_SOURCE` disclosure) until you provide both original files so exact Pine parity tests can be implemented.
+2. **YouTube Public Stream Audio/Captions**: Public `youtube-nocookie.com` embeds do not grant programmatic access to raw audio or live captions. Use `/api/stream/inspect` (supports optional `YOUTUBE_API_KEY` for `LIVE`/`UPCOMING`/`ENDED` status), `AUTHORIZED_TRANSCRIPTION_FEED`, `CREATOR_STRUCTURED_SIGNALS`, `MANUAL_TRANSCRIPT`, or `SIMULATED_STREAM_EVENTS`.
+3. **Broker Live Execution Locked (`LIVE_TRADING_ENABLED=false`)**: Real-money orders remain disabled across frontend & backend until you supply Groww / Angel One API credentials, satisfy SEBI dedicated static IP rules, apply Supabase migrations, verify 10-point compliance gates, and explicitly unlock live execution.
+4. **Cloud CLI Authentication Required**:
+   - **Vercel**: TLS certificate validation succeeded with `NODE_EXTRA_CA_CERTS="/etc/ssl/cert.pem"`, but the local Vercel CLI token is invalid (`vercel login` or Vercel Dashboard GitHub import needed).
+   - **Render**: Blueprint `render.yaml` is ready; deploying an always-on backend (`~\$7/mo` Starter) requires Render login + paid-plan approval + static-IP verification if used for live trading.
+   - **Supabase**: Migrations are ready; remote push requires your Supabase project URL and keys (local atomic snapshot persistence keeps single-instance state durable in the meantime).

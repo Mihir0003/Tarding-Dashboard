@@ -76,6 +76,70 @@ export default function LiveStreamTradingPage() {
 
   const [manualText, setManualText] = useState(STREAM_PRESETS[0].text);
   const [manualLang, setManualLang] = useState<TranscriptLanguage>('hinglish');
+  const [inspectResult, setInspectResult] = useState<{
+    videoId: string;
+    title: string | null;
+    channelName: string | null;
+    broadcastStatus: string;
+    processingDelayMs: number;
+    limitation: string;
+  } | null>(null);
+  const [visualStrike, setVisualStrike] = useState('24500');
+  const [visualEntry, setVisualEntry] = useState('24520');
+  const [visualLabel, setVisualLabel] = useState<'BUY' | 'SELL' | 'NEUTRAL'>('BUY');
+  const [visualResult, setVisualResult] = useState<{
+    marketSpotReference: number;
+    spotDivergencePct: number | null;
+    crossCheckPassed: boolean;
+    disclosure: string;
+  } | null>(null);
+
+  const inspectStreamUrl = async (urlToInspect?: string) => {
+    const targetUrl = (urlToInspect ?? youtubeUrl).trim();
+    if (!targetUrl) return;
+    const res = await fetch('/api/stream/inspect', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ youtubeUrl: targetUrl }),
+    });
+    const d = await res.json();
+    if (res.ok) {
+      setInspectResult({
+        videoId: d.videoId,
+        title: d.title,
+        channelName: d.channelName,
+        broadcastStatus: d.broadcastStatus,
+        processingDelayMs: d.processingDelayMs,
+        limitation: d.limitation,
+      });
+      setVideoId(d.videoId);
+    } else {
+      setActionFeedback(d.error ?? 'Invalid YouTube URL.');
+    }
+  };
+
+  const handleVisualCrossCheck = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const res = await fetch('/api/stream/visual-frame', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        index: selectedIndex === 'BOTH' ? 'NIFTY 50' : selectedIndex,
+        strike: Number(visualStrike) || null,
+        optionType: visualLabel === 'SELL' ? 'PE' : 'CE',
+        timeframe: '5m',
+        onScreenLabel: visualLabel,
+        entryLevel: Number(visualEntry) || null,
+        authorizedSourceLabel: 'Authorized Visual Chart Frame',
+      }),
+    });
+    const d = await res.json();
+    if (!res.ok) {
+      setActionFeedback(d.error ?? 'Visual frame cross-check failed.');
+      return;
+    }
+    setVisualResult(d);
+  };
 
   const refreshEvents = useCallback(async () => {
     const [sRes, eRes] = await Promise.all([
@@ -112,6 +176,9 @@ export default function LiveStreamTradingPage() {
 
   const handleStart = async () => {
     setActionFeedback(null);
+    if (youtubeUrl.trim()) {
+      await inspectStreamUrl(youtubeUrl);
+    }
     const indices = selectedIndex === 'BOTH' ? ['NIFTY 50', 'SENSEX'] : [selectedIndex];
     const res = await fetch('/api/stream/start', {
       method: 'POST',
@@ -229,14 +296,35 @@ export default function LiveStreamTradingPage() {
           <div className="space-y-2.5 text-xs">
             <label className="block space-y-1">
               <span className="text-[var(--text-secondary)]">YouTube Live URL</span>
-              <input
-                type="url"
-                placeholder="https://www.youtube.com/watch?v=..."
-                value={youtubeUrl}
-                onChange={(e) => setYoutubeUrl(e.target.value)}
-                className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel-elevated)] px-2.5 py-2"
-              />
+              <div className="flex gap-1.5">
+                <input
+                  type="url"
+                  placeholder="https://www.youtube.com/watch?v=..."
+                  value={youtubeUrl}
+                  onChange={(e) => setYoutubeUrl(e.target.value)}
+                  className="flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel-elevated)] px-2.5 py-2"
+                />
+                <button
+                  type="button"
+                  onClick={() => inspectStreamUrl()}
+                  className="rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-2.5 py-2 font-semibold text-cyan-300"
+                >
+                  Inspect
+                </button>
+              </div>
             </label>
+
+            {inspectResult && (
+              <div className="rounded-lg border border-cyan-500/30 bg-[var(--bg-panel-elevated)] p-2 text-[11px] space-y-0.5">
+                <div className="flex justify-between font-semibold">
+                  <span className="truncate">{inspectResult.title ?? inspectResult.videoId}</span>
+                  <span className="text-cyan-300">{inspectResult.broadcastStatus}</span>
+                </div>
+                <div className="text-[var(--text-secondary)]">
+                  Channel: {inspectResult.channelName ?? 'Unavailable'} • Check Latency: {inspectResult.processingDelayMs}ms
+                </div>
+              </div>
+            )}
 
             <label className="block space-y-1">
               <span className="text-[var(--text-secondary)]">Authorized Input Provider</span>
@@ -508,6 +596,62 @@ export default function LiveStreamTradingPage() {
           </div>
         </Panel>
       </div>
+
+      <Panel
+        title="Authorized Visual Chart-Frame Cross-Check (Context Only)"
+        subtitle="Audio/transcript separated from optional visual detections — never sole authorization for real-money orders"
+      >
+        <form onSubmit={handleVisualCrossCheck} className="flex flex-wrap items-end gap-2 text-xs">
+          <label className="space-y-1">
+            <span className="text-[var(--text-secondary)]">On-Screen Label</span>
+            <select
+              value={visualLabel}
+              onChange={(e) => setVisualLabel(e.target.value as 'BUY' | 'SELL' | 'NEUTRAL')}
+              className="block rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel-elevated)] px-2.5 py-1.5"
+            >
+              <option value="BUY">BUY</option>
+              <option value="SELL">SELL</option>
+              <option value="NEUTRAL">NEUTRAL</option>
+            </select>
+          </label>
+          <label className="space-y-1">
+            <span className="text-[var(--text-secondary)]">Visible Strike</span>
+            <input
+              type="number"
+              value={visualStrike}
+              onChange={(e) => setVisualStrike(e.target.value)}
+              className="block w-28 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel-elevated)] px-2.5 py-1.5 font-mono"
+            />
+          </label>
+          <label className="space-y-1">
+            <span className="text-[var(--text-secondary)]">Visible Index Spot</span>
+            <input
+              type="number"
+              value={visualEntry}
+              onChange={(e) => setVisualEntry(e.target.value)}
+              className="block w-32 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel-elevated)] px-2.5 py-1.5 font-mono"
+            />
+          </label>
+          <button
+            type="submit"
+            className="rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-3 py-1.5 font-semibold text-cyan-300"
+          >
+            Cross-Check Against Market
+          </button>
+        </form>
+        {visualResult && (
+          <div className="mt-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel-elevated)] p-2.5 text-xs">
+            <div className="flex flex-wrap gap-3">
+              <span>Spot Ref: <strong className="font-mono">{visualResult.marketSpotReference}</strong></span>
+              <span>Divergence: <strong className="font-mono">{visualResult.spotDivergencePct ?? 0}%</strong></span>
+              <span className={visualResult.crossCheckPassed ? 'text-emerald-400 font-bold' : 'text-red-400 font-bold'}>
+                {visualResult.crossCheckPassed ? 'SPOT ALIGNED' : 'SPOT DIVERGENT'}
+              </span>
+            </div>
+            <p className="mt-1 text-[11px] text-[var(--text-secondary)]">{visualResult.disclosure}</p>
+          </div>
+        )}
+      </Panel>
     </div>
   );
 }

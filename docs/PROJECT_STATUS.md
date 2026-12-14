@@ -1,14 +1,17 @@
-# Project Status
+# Project Status — Liquidity Intelligence V3
 
-| Phase / Feature | Status | Details |
-|---|---|---|
-| Phase 1: Monorepo, 16-Page Terminal, Auth Foundation, Demo Mode | **Implemented & E2E Verified** | All 16 routes + `/login` built (`54/54`) and Playwright E2E verified (`4/4`) |
-| Phase 2: Trading Intelligence Engine & Pine Guards | **Implemented Infrastructure / Pine Sources Missing** | MTF aggregation, causal pivots, sweeps, CISD, OB/Breaker, FVG/IFVG, ATR displacement, entry lifecycle, configurable filters, option-sizing integration, and 23/23 unit tests complete; `liquidity-hunter.pine` & `htf-sweep-cisd.pine` missing (`PENDING_PINE_SOURCE`) |
-| Phase 3: Capital/Risk Engine, Option Chain, Paper Trading, Backtesting | **Implemented & Tested (Demo Data)** | Full deterministic sizing, charges/slippage, MockBroker paper ledger |
-| Phase 4: YouTube Live-Stream Intelligence & Automated Paper Trading | **Implemented & Tested** | Official embed player, permitted access matrix, Hindi/Hinglish/English extraction with multi-turn context & corrections, Hybrid cross-check, automated paper fills with charges, and FastAPI persistent worker with disconnect/restart recovery & stream-end gating |
-| Phase 5: Supabase Schema, AI Assistant, Trade Journal, Daily Reports | **Implemented (Migration Ready)** | 25-table SQL migration with RLS; tool-grounded assistant; CSV export; awaiting live Supabase credentials to apply remotely |
-| Phase 6: Groww & Angel One Official Integrations | **Adapters & Compliance Gate Complete / Awaiting Credentials** | Official Groww Trade API v1 & Angel One SmartAPI adapters, ScripMaster NIFTY/SENSEX parser, TOTP generator, timeout reconciliation, and 10-point SEBI static-IP compliance gate contract-tested |
-| Phase 7: FastAPI Persistent Worker & Session Manager | **Implemented & Tested** | IST session window manager, WebSocket heartbeat, Fernet encryption, 9/9 Pytest tests |
-| Phase 8: Controlled Live Order Execution | **Locked (`LIVE_TRADING_ENABLED=false`)** | Pre-trade gates & approval hash implemented; real execution disabled by safety policy |
-| Phase 9: GitHub, Vercel & Render Deployment | **GitHub Pushed / Vercel & Render Blocked on CLI Auth** | Pushed `main` to `https://github.com/Mihir0003/Tarding-Dashboard.git`; `frontend/vercel.json` & `render.yaml` ready; Vercel CLI hit `UNABLE_TO_GET_ISSUER_CERT_LOCALLY`; Render CLI/account not configured |
-| Phase 10: End-to-End Audit & Hardening | **Completed (Local Production Verified)** | Fixed risk charge step-down loop, preview daily-loss/exposure checks, MockBroker funds sync, production `APP_AUTH_SECRET` guard, CSRF origin validation, live broker `getPositions()` parsers, `/orders` reconcile button, `/journal` mode filter + CSV escaping, `/positions` trailing SL, and `/api/reports/daily` dynamic aggregation; see [FEATURE_MATRIX.md](FEATURE_MATRIX.md) |
+**Repository**: `https://github.com/Mihir0003/Tarding-Dashboard.git` (`main`)
+**Default Safe Mode**: Demo / Paper Trading (`NEXT_PUBLIC_DEMO_MODE=true`, `LIVE_TRADING_ENABLED=false`)
+
+| Phase | Milestone | Status | Notes |
+|---|---|---|---|
+| Phase 1 | Monorepo, 16 UI pages, auth, dark/light theme, charts, mock providers | **Completed** | `56/56` Next.js build routes, `4/4` Playwright E2E |
+| Phase 2 | Strategy engine, MTF aggregation, indicators, guards, parity scaffolding | **Completed** (Pine files pending) | `24/24` strategy Vitest; `liquidity-hunter.pine` & `htf-sweep-cisd.pine` requested from user |
+| Phase 3 | Capital/risk engine, option-chain selector, paper trading, backtesting | **Completed** | Charge step-down lot sizing, naked short prevention |
+| Phase 4 | YouTube embed, URL/broadcast inspector, Hindi/English/Hinglish extraction, visual frame check | **Completed** | `youtube-nocookie` embed + `/api/stream/inspect` + `/api/stream/visual-frame` |
+| Phase 5 | Supabase schema (`25` tables + RLS + atomic RPC), durable snapshot, AI tool assistant | **Completed** (Remote DB pending keys) | Server-side REST persistence + atomic local snapshot checkpoint |
+| Phase 6 | Groww & Angel One adapters, capability flags, UI button gating, live-fail-closed | **Implemented** (Credentials pending) | Official endpoints + `BrokerCapabilities` + `503 DATA_UNAVAILABLE` live guard |
+| Phase 7 | Persistent FastAPI `ContinuousMarketMonitor`, heartbeat, reconciliation | **Completed** | Async IST session loop + disk recovery (`11/11` Pytest) |
+| Phase 8 | Controlled live order execution (`LIVE_TRADING_ENABLED=false`) | **Locked by Design** | Order concurrency mutex + approval hash + 10-point compliance checklist |
+| Phase 9 | GitHub CI, Vercel config, Render Blueprint (`render.yaml`) | **CI Working / Cloud Auth Blocked** | TLS fixed with `NODE_EXTRA_CA_CERTS="/etc/ssl/cert.pem"`; awaiting `vercel login` & Render approval |
+| Phase 10 | Security hardening, Phase 2 integration tests, updated docs | **Completed** | `10/10` frontend Vitest, `24/24` strategy Vitest, `11/11` Pytest, `4/4` E2E |

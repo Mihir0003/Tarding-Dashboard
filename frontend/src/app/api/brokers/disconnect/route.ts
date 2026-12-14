@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { BrokerIdSchema } from '@liquidity-intelligence/shared-types';
 import { requireAuthorizedRequest } from '@/lib/server/http';
-import { appendAuditLog, getServerState } from '@/lib/server/store';
+import { appendAuditLog, getServerState, persistServerState } from '@/lib/server/store';
 
 const DisconnectSchema = z.object({
   brokerId: BrokerIdSchema,
@@ -40,7 +40,11 @@ export async function POST(req: NextRequest) {
   if (state.activeExecutionBroker === brokerId) {
     state.activeExecutionBroker = 'mock';
   }
+  if (state.activeMarketDataProvider === brokerId) {
+    state.activeMarketDataProvider = 'mock';
+  }
   appendAuditLog('BROKER', `Disconnected broker ${brokerId}`, auth.user.email);
+  await persistServerState();
 
   return NextResponse.json({
     activeExecutionBroker: state.activeExecutionBroker,

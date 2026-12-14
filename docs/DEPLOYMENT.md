@@ -22,27 +22,33 @@
 - `APP_AUTH_SECRET=<32-byte-random-hex>`
 - `NEXT_PUBLIC_API_BASE_URL=<Render backend HTTPS URL once deployed>`
 - `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY` (when Supabase is linked)
+- `AI_PROVIDER_API_KEY`, `AI_PROVIDER_BASE_URL`, `AI_MODEL_CHAT`, `YOUTUBE_API_KEY` (optional server-only enhancements)
 
-**CLI Status / Blocker**: Running `vercel whoami` in this environment failed with `UNABLE_TO_GET_ISSUER_CERT_LOCALLY` (TLS issuer certificate chain validation error to `vercel.com`), so Vercel production deployment could not be triggered from the local CLI and must be imported directly in the Vercel Dashboard from `Mihir0003/Tarding-Dashboard`.
+**CLI Root Cause & Resolution**:
+- Root cause of prior `UNABLE_TO_GET_ISSUER_CERT_LOCALLY`: shell environment sets `HTTP_PROXY`/`HTTPS_PROXY=http://127.0.0.1:50140` and `npm` config referenced a missing temporary CA file (`/var/folders/.../exebox-cert-*.crt`).
+- Secure resolution verified with `NODE_EXTRA_CA_CERTS="/etc/ssl/cert.pem" vercel whoami` (without disabling TLS verification): TLS connected cleanly and reported `Error: The specified token is not valid. Use vercel login to generate a new token.`
+- To complete CLI deploy after authenticating: run `NODE_EXTRA_CA_CERTS="/etc/ssl/cert.pem" vercel login` and `NODE_EXTRA_CA_CERTS="/etc/ssl/cert.pem" vercel --prod`, OR import `Mihir0003/Tarding-Dashboard` (Root Directory: `frontend`) directly in the Vercel Web Dashboard.
 
 ## 3. Render Persistent Backend Deployment
 
-`render.yaml` defines the Python FastAPI service (`liquidity-intelligence-backend`):
+`render.yaml` defines the Python FastAPI + `ContinuousMarketMonitor` service (`liquidity-intelligence-backend`):
 - **Root Directory**: `backend`
 - **Build Command**: `pip install -r requirements.txt`
 - **Start Command**: `uvicorn app.main:app --host 0.0.0.0 --port $PORT`
-- **Health Check**: `/api/health`
+- **Health Check**: `/api/health` (`GET /api/monitor/status` & `GET /api/reports/daily` included)
 - **CORS**: Set `ALLOWED_ORIGINS` to the exact Vercel production origin (`https://<your-app>.vercel.app`).
 
 **Hosting Plan & Static IP Notes**:
-- Render Free tier sleeps after 15 minutes of inactivity and cannot maintain 09:15–15:30 IST monitoring or position reconciliation.
+- Render Free tier sleeps after 15 minutes of inactivity and cannot maintain `09:15–15:30 IST` monitoring or position reconciliation.
 - Render standard plans do not guarantee a broker-whitelisted dedicated static outbound IP; verify static outbound IP capability before enabling Angel One or Groww live orders (SEBI Circular `SEBI/HO/MIRSD/MIRSD-PoD/P/CIR/2025/0000013`).
-- Do **not** provision paid Render services without explicit approval.
+- Do **not** provision paid Render services without explicit approval. A local persistent worker (`npm run backend:dev`) works immediately on localhost.
 
 ## 4. Supabase Database
 
-- Migration ready at `supabase/migrations/20261214000001_initial_schema.sql` (25 tables, UTC `timestamptz`, RLS enabled on all 20 user-scoped tables).
-- Apply via `supabase db push` or Supabase SQL Editor once `NEXT_PUBLIC_SUPABASE_URL` and keys are linked.
+- Schema migrations ready in `supabase/migrations/`:
+  - `20261214000001_initial_schema.sql` (25 tables, UTC `timestamptz`, RLS enabled on user-scoped tables)
+  - `20261214000002_rpc_atomic_order_confirm.sql` (`pg_advisory_xact_lock` atomic idempotency reservation RPC)
+- Apply via `supabase db push` or Supabase SQL Editor once `NEXT_PUBLIC_SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` are configured.
 
 ## 5. Estimated Monthly Infrastructure Costs
 

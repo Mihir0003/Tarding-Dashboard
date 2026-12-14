@@ -6,7 +6,8 @@ import {
   getBrokerAdapter,
 } from '@/lib/server/brokers/registry';
 import { requireAuthorizedRequest } from '@/lib/server/http';
-import { appendAuditLog, getServerState, syncMockBrokerFunds } from '@/lib/server/store';
+import { withConcurrencyLock } from '@/lib/server/persistence';
+import { appendAuditLog, getServerState, persistServerState, syncMockBrokerFunds } from '@/lib/server/store';
 import { computeOrderApprovalHash } from '@/lib/server/orderHash';
 
 const ConfirmOrderSchema = z.object({
@@ -31,20 +32,21 @@ export async function POST(req: NextRequest) {
   const state = getServerState();
   const { orderId, approvalHash } = parsed.data;
 
-  const paperMatch = state.paperOrders.find((o) => o.orderId === orderId);
-  const liveMatch = state.liveOrders.find((o) => o.orderId === orderId);
-  const order = paperMatch ?? liveMatch;
+  return withConcurrencyLock('order-execution', async () => {
+    const paperMatch = state.paperOrders.find((o) => o.orderId === orderId);
+    const liveMatch = state.liveOrders.find((o) => o.orderId === orderId);
+    const order = paperMatch ?? liveMatch;
 
-  if (!order) {
-    return NextResponse.json({ error: 'Order ticket not found.' }, { status: 404 });
-  }
+    if (!order) {
+      return NextResponse.json({ error: 'Order ticket not found.' }, { status: 404 });
+    }
 
-  if (order.status !== 'AWAITING_CONFIRMATION') {
-    return NextResponse.json(
-      { error: `Order cannot be confirmed from state ${order.status}.` },
-      { status: 409 },
-    );
-  }
+    if (order.status !== 'AWAITING_CONFIRMATION') {
+      return NextResponse.json(
+        { error: `Order cannot be confirmed from state ${order.status}.` },
+        { status: 409 },
+      );
+    }
 
   if (Date.now() > Date.parse(order.confirmationExpiresAtUtc)) {
     order.status = 'CANCELLED';
@@ -230,6 +232,7 @@ export async function POST(req: NextRequest) {
   }
 
   syncMockBrokerFunds();
+  persistServerState();
   appendAuditLog(
     'ORDER_CONFIRMED',
     `Confirmed ${order.side} ${order.quantity} ${order.tradingSymbol} @ ₹${fillPrice}`,
@@ -237,4 +240,5 @@ export async function POST(req: NextRequest) {
   );
 
   return NextResponse.json({ order, positions: state.paperPositions });
+  });
 }

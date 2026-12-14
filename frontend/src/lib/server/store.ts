@@ -26,6 +26,12 @@ import {
   getDemoPositions,
   getDemoTranscriptEvents,
 } from '@liquidity-intelligence/strategy-engine';
+import {
+  getServerSupabaseConfig,
+  readDurableSnapshot,
+  supabaseServerRest,
+  writeDurableSnapshot,
+} from './persistence';
 
 export interface AuditLogItem {
   id: string;
@@ -165,27 +171,92 @@ const globalForStore = globalThis as unknown as { __liServerState?: ServerState 
 
 export function getServerState(): ServerState {
   if (!globalForStore.__liServerState) {
-    globalForStore.__liServerState = createInitialState();
+    const base = createInitialState();
+    const shouldLoadDisk = process.env.NODE_ENV !== 'test' || Boolean(process.env.LI_LOCAL_STATE_FILE);
+    const saved = shouldLoadDisk ? readDurableSnapshot() : null;
+    if (saved) {
+      if (typeof saved.activeExecutionBroker === 'string') {
+        base.activeExecutionBroker = saved.activeExecutionBroker as BrokerId;
+      }
+      if (typeof saved.activeMarketDataProvider === 'string') {
+        base.activeMarketDataProvider = saved.activeMarketDataProvider as BrokerId;
+      }
+      if (typeof saved.executionMode === 'string') {
+        base.executionMode = saved.executionMode as ExecutionMode;
+      }
+      if (typeof saved.strategyMode === 'string') {
+        base.strategyMode = saved.strategyMode as StrategyMode;
+      }
+      if (typeof saved.emergencyKillSwitch === 'boolean') {
+        base.emergencyKillSwitch = saved.emergencyKillSwitch;
+      }
+      if (saved.riskSettings) base.riskSettings = saved.riskSettings as CapitalRiskSettings;
+      if (Array.isArray(saved.paperOrders)) base.paperOrders = saved.paperOrders as OrderTicket[];
+      if (Array.isArray(saved.paperPositions)) base.paperPositions = saved.paperPositions as PositionRecord[];
+      if (Array.isArray(saved.liveOrders)) base.liveOrders = saved.liveOrders as OrderTicket[];
+      if (Array.isArray(saved.livePositions)) base.livePositions = saved.livePositions as PositionRecord[];
+      if (Array.isArray(saved.journal)) base.journal = saved.journal as TradeJournalEntry[];
+      if (Array.isArray(saved.seenIdempotencyKeys)) {
+        base.seenIdempotencyKeys = new Set(saved.seenIdempotencyKeys as string[]);
+      }
+      if (Array.isArray(saved.auditLogs)) base.auditLogs = saved.auditLogs as AuditLogItem[];
+    }
+    globalForStore.__liServerState = base;
   }
   return globalForStore.__liServerState;
 }
 
+export function persistServerState(): void {
+  const state = getServerState();
+  if (process.env.NODE_ENV !== 'test' || Boolean(process.env.LI_LOCAL_STATE_FILE)) {
+    writeDurableSnapshot({
+      activeExecutionBroker: state.activeExecutionBroker,
+      activeMarketDataProvider: state.activeMarketDataProvider,
+      executionMode: state.executionMode,
+      strategyMode: state.strategyMode,
+      emergencyKillSwitch: state.emergencyKillSwitch,
+      riskSettings: state.riskSettings,
+      paperOrders: state.paperOrders,
+      paperPositions: state.paperPositions,
+      liveOrders: state.liveOrders,
+      livePositions: state.livePositions,
+      journal: state.journal,
+      seenIdempotencyKeys: Array.from(state.seenIdempotencyKeys),
+      auditLogs: state.auditLogs,
+    });
+  }
+}
+
 export function resetDemoState(): ServerState {
   globalForStore.__liServerState = createInitialState();
+  persistServerState();
   return globalForStore.__liServerState;
 }
 
 export function appendAuditLog(category: string, message: string, actor = 'single-user'): void {
   const state = getServerState();
-  state.auditLogs.unshift({
+  const entry: AuditLogItem = {
     id: `audit-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     timestampUtc: new Date().toISOString(),
     category,
     message,
     actor,
-  });
+  };
+  state.auditLogs.unshift(entry);
   if (state.auditLogs.length > 200) {
     state.auditLogs.length = 200;
+  }
+  persistServerState();
+
+  if (getServerSupabaseConfig()) {
+    void supabaseServerRest('audit_logs', {
+      method: 'POST',
+      body: {
+        category: entry.category,
+        message: entry.message,
+        metadata: { actor: entry.actor },
+      },
+    });
   }
 }
 

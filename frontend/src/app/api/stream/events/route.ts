@@ -11,8 +11,15 @@ import {
   getDemoOptionChain,
   processStreamInstructionForPaperTrading,
 } from '@liquidity-intelligence/strategy-engine';
+import { isDemoModeEnabled } from '@/lib/server/auth';
+import { getBrokerAdapter } from '@/lib/server/brokers/registry';
 import { requireAuthorizedRequest } from '@/lib/server/http';
-import { appendAuditLog, checkPineSourceFiles, getServerState } from '@/lib/server/store';
+import {
+  appendAuditLog,
+  checkPineSourceFiles,
+  getServerState,
+  persistServerState,
+} from '@/lib/server/store';
 
 const IngestTranscriptSchema = z.object({
   text: z.string().min(2).max(1000),
@@ -93,14 +100,25 @@ export async function POST(req: NextRequest) {
     const activeBroker = state.brokers.find(
       (b) => b.brokerId === state.activeExecutionBroker,
     );
+    const useDemo = isDemoModeEnabled() && state.activeMarketDataProvider === 'mock';
+    const optionChain = useDemo
+      ? getDemoOptionChain(idx)
+      : await getBrokerAdapter(state.activeMarketDataProvider)
+          .getOptionChain(idx)
+          .catch(() => null);
+    const candles = useDemo
+      ? generateDemoCandles(idx, '5m', 140)
+      : await getBrokerAdapter(state.activeMarketDataProvider)
+          .getCandles(idx, '5m', 140)
+          .catch(() => []);
     const execResult = processStreamInstructionForPaperTrading({
       instruction,
       streamState: state.streamState,
       executionMode: state.streamConfig.executionMode,
       strategyMode: state.streamConfig.strategyMode,
       emergencyKillSwitch: state.emergencyKillSwitch,
-      optionChain: getDemoOptionChain(idx),
-      candles: generateDemoCandles(idx, '5m', 140),
+      optionChain,
+      candles,
       riskSettings: state.riskSettings,
       brokerFundsInr: activeBroker?.availableFundsInr,
       openPositions: state.paperPositions,
@@ -133,6 +151,7 @@ export async function POST(req: NextRequest) {
     `Extracted [${instruction.action} / ${instruction.validationStatus}]${paperExecution ? ` -> ${paperExecution.outcome}` : ''}`,
     auth.user.email,
   );
+  await persistServerState();
 
   return NextResponse.json({
     event: evt,

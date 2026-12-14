@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { requireAuthorizedRequest } from '@/lib/server/http';
-import { appendAuditLog, getServerState } from '@/lib/server/store';
+import { appendAuditLog, getServerState, persistServerState } from '@/lib/server/store';
 
 const CancelSchema = z.object({
   orderId: z.string().min(4),
@@ -36,6 +36,7 @@ export async function POST(req: NextRequest) {
   order.status = 'CANCELLED';
   order.updatedAtUtc = new Date().toISOString();
   appendAuditLog('ORDER_CANCEL', `Cancelled order ${order.orderId}`, auth.user.email);
+  await persistServerState();
 
   return NextResponse.json({ order });
 }

@@ -15,11 +15,13 @@ import {
   calculatePositionSizing,
   getDemoOptionChain,
 } from '@liquidity-intelligence/strategy-engine';
-import { isLiveTradingKillSwitchActive } from '@/lib/server/auth';
+import { isDemoModeEnabled, isLiveTradingKillSwitchActive } from '@/lib/server/auth';
+import { getBrokerAdapter } from '@/lib/server/brokers/registry';
 import { requireAuthorizedRequest } from '@/lib/server/http';
 import { getIndianMarketSessionInfo } from '@/lib/server/marketSession';
 import { computeOrderApprovalHash } from '@/lib/server/orderHash';
-import { appendAuditLog, getServerState } from '@/lib/server/store';
+import { withConcurrencyLock } from '@/lib/server/persistence';
+import { appendAuditLog, getServerState, persistServerState } from '@/lib/server/store';
 
 const PreviewOrderSchema = z.object({
   idempotencyKey: z.string().min(6).max(80),
@@ -53,20 +55,37 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
   }
 
-  const state = getServerState();
-  const data = parsed.data;
-  const brokerId = data.brokerId ?? state.activeExecutionBroker;
-  const executionMode = data.executionMode ?? state.executionMode;
+  return withConcurrencyLock('order-execution', async () => {
+    const state = getServerState();
+    const data = parsed.data;
+    const brokerId = data.brokerId ?? state.activeExecutionBroker;
+    const executionMode = data.executionMode ?? state.executionMode;
 
-  if (executionMode === 'MONITOR_ONLY') {
+    if (executionMode === 'MONITOR_ONLY') {
+      return NextResponse.json(
+        { error: 'Execution mode is MONITOR_ONLY. Switch to PAPER_TRADING or CONFIRMED_LIVE to preview orders.' },
+        { status: 400 },
+      );
+    }
+
+  // Verify contract exists in current authorized option chain (never fall back silently to demo in live mode)
+  const provider = state.activeMarketDataProvider;
+  const allowDemo = isDemoModeEnabled() && provider === 'mock' && executionMode !== 'CONFIRMED_LIVE';
+  const chain = allowDemo
+    ? getDemoOptionChain(data.index)
+    : await getBrokerAdapter(provider)
+        .getOptionChain(data.index)
+        .catch(() => null);
+
+  if (!chain || chain.freshness === 'STALE') {
     return NextResponse.json(
-      { error: 'Execution mode is MONITOR_ONLY. Switch to PAPER_TRADING or CONFIRMED_LIVE to preview orders.' },
-      { status: 400 },
+      {
+        status: 'DATA_UNAVAILABLE',
+        error: `Fresh option chain unavailable from provider (${provider}). Order preview disabled.`,
+      },
+      { status: 503 },
     );
   }
-
-  // Verify contract exists in current authorized option chain (never trust unverified symbols)
-  const chain = getDemoOptionChain(data.index);
   const matchingContract = chain.rows
     .flatMap((r) => [r.ce, r.pe])
     .find(
@@ -149,7 +168,7 @@ export async function POST(req: NextRequest) {
     (!isLiveTradingKillSwitchActive() && !state.emergencyKillSwitch && brokerId !== 'mock');
 
   const session = getIndianMarketSessionInfo();
-  const quoteFresh = chain.freshness !== 'STALE';
+  const quoteFresh = true; // STALE chains are already rejected at line 79 above
   const dailyLossOk = currentDailyLossInr < state.riskSettings.maxDailyLossInr;
 
   const checks = {
@@ -233,10 +252,12 @@ export async function POST(req: NextRequest) {
     `Previewed ${ticket.side} ${ticket.quantity} ${ticket.tradingSymbol} (${ticket.executionMode})`,
     auth.user.email,
   );
+  await persistServerState();
 
   return NextResponse.json({
     ticket,
     sizing,
     marketSession: session,
+  });
   });
 }

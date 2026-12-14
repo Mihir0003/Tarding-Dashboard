@@ -8,12 +8,68 @@ import {
   getDemoQuote,
   selectBestOptionContract,
 } from '@liquidity-intelligence/strategy-engine';
+import { isDemoModeEnabled } from '@/lib/server/auth';
+import { getBrokerAdapter } from '@/lib/server/brokers/registry';
 import { requireAuthorizedRequest } from '@/lib/server/http';
 import { checkPineSourceFiles, getServerState } from '@/lib/server/store';
 
 const ChatSchema = z.object({
   message: z.string().min(1).max(1500),
+  language: z.enum(['en', 'hi', 'hinglish']).optional(),
 });
+
+async function runDeterministicTools(index: 'NIFTY 50' | 'SENSEX') {
+  const state = getServerState();
+  const provider = state.activeMarketDataProvider;
+  const allowDemo = isDemoModeEnabled() && provider === 'mock';
+  const pineFiles = checkPineSourceFiles();
+  const latestInst = state.extractedInstructions[0] ?? null;
+
+  const quote = allowDemo
+    ? getDemoQuote(index)
+    : await getBrokerAdapter(provider).getQuote(index).catch(() => null);
+  const candles = allowDemo
+    ? generateDemoCandles(index, '5m', 140)
+    : await getBrokerAdapter(provider).getCandles(index, '5m', 140).catch(() => []);
+  const htfCandles = allowDemo
+    ? generateDemoCandles(index, state.strategySettings.higherTimeframe, 80)
+    : await getBrokerAdapter(provider)
+        .getCandles(index, state.strategySettings.higherTimeframe, 80)
+        .catch(() => []);
+  const chain = allowDemo
+    ? getDemoOptionChain(index)
+    : await getBrokerAdapter(provider).getOptionChain(index).catch(() => null);
+
+  const freshness = allowDemo
+    ? 'DEMO'
+    : candles.length >= 30 && chain
+      ? 'LIVE'
+      : 'STALE';
+
+  const sig = generateTradingSignal({
+    index,
+    timeframe: '5m',
+    strategyMode: state.strategyMode,
+    candles,
+    htfCandles,
+    dataFreshness: freshness,
+    optionChain: chain,
+    riskSettings: state.riskSettings,
+    latestStreamInstruction: latestInst,
+    indicatorsConfig: state.indicators,
+    combinedSettings: state.strategySettings,
+    ...pineFiles,
+    indiaVix: allowDemo ? 13.65 : null,
+  });
+
+  const opt = selectBestOptionContract({
+    snapshot: chain,
+    direction: sig.marketDirection,
+    riskSettings: state.riskSettings,
+  });
+
+  return { quote, sig, opt, allowDemo };
+}
 
 export async function POST(req: NextRequest) {
   const auth = await requireAuthorizedRequest(req, 'assistant-chat');
@@ -27,111 +83,159 @@ export async function POST(req: NextRequest) {
 
   const msg = parsed.data.message.toLowerCase();
   const state = getServerState();
-  const pineFiles = checkPineSourceFiles();
   const latestInst = state.extractedInstructions[0] ?? null;
-
-  const runAnalysis = (idx: 'NIFTY 50' | 'SENSEX') => {
-    const quote = getDemoQuote(idx);
-    const candles = generateDemoCandles(idx, '5m', 140);
-    const htfCandles = generateDemoCandles(idx, '1h', 80);
-    const chain = getDemoOptionChain(idx);
-    const sig = generateTradingSignal({
-      index: idx,
-      timeframe: '5m',
-      strategyMode: state.strategyMode,
-      candles,
-      htfCandles,
-      dataFreshness: 'DEMO',
-      optionChain: chain,
-      riskSettings: state.riskSettings,
-      latestStreamInstruction: latestInst,
-      ...pineFiles,
-      indiaVix: 13.65,
-    });
-    const opt = selectBestOptionContract({
-      snapshot: chain,
-      direction: sig.marketDirection,
-      riskSettings: state.riskSettings,
-    });
-    return { quote, sig, opt };
-  };
-
   const toolCallsUsed: string[] = [];
-  let reply = '';
+  let deterministicReply = '';
   let structuredData: Record<string, unknown> = {};
 
-  if (msg.includes('both') || msg.includes('scan')) {
+  const isHindiOrHinglish =
+    parsed.data.language === 'hi' ||
+    parsed.data.language === 'hinglish' ||
+    /[\u0900-\u097F]/.test(parsed.data.message) ||
+    /\b(kya|hai|kaun|kitna|batao|abhi|nifty|chal|raha|kyun)\b/i.test(msg);
+
+  if (
+    msg.includes('both') ||
+    msg.includes('scan') ||
+    (msg.includes('nifty') && msg.includes('sensex')) ||
+    msg.includes('which index') ||
+    msg.includes('confirmed setup') ||
+    msg.includes('kaun')
+  ) {
     toolCallsUsed.push('strategy.analyse(NIFTY 50)', 'strategy.analyse(SENSEX)');
-    const n = runAnalysis('NIFTY 50');
-    const s = runAnalysis('SENSEX');
-    reply = [
-      `Dual-Index Deterministic Scan (${state.strategyMode}, Demo Feed):`,
-      `• NIFTY 50: ${n.quote.ltp} (${n.quote.changePct >= 0 ? '+' : ''}${n.quote.changePct}%) | Direction: ${n.sig.marketDirection} | HTF Bias: ${n.sig.higherTimeframeBias} | Signal: ${n.sig.state} | Rule Confluence: ${n.sig.confluenceScore.score}/100`,
-      `• SENSEX: ${s.quote.ltp} (${s.quote.changePct >= 0 ? '+' : ''}${s.quote.changePct}%) | Direction: ${s.sig.marketDirection} | HTF Bias: ${s.sig.higherTimeframeBias} | Signal: ${s.sig.state} | Rule Confluence: ${s.sig.confluenceScore.score}/100`,
-      `Note: Confluence score is rule-based, not a probability of profit. Original Pine Script modules await user source files.`,
+    const [n, s] = await Promise.all([
+      runDeterministicTools('NIFTY 50'),
+      runDeterministicTools('SENSEX'),
+    ]);
+    const confirmedList = [n.sig, s.sig].filter((x) => x.confirmationStatus === 'CONFIRMED');
+    deterministicReply = [
+      `Dual-Index Deterministic Scan (${state.strategyMode}, ${n.allowDemo ? 'Demo Feed' : 'Live Feed'}):`,
+      `• NIFTY 50: ${n.quote?.ltp ?? 'DATA_UNAVAILABLE'} | Direction: ${n.sig.marketDirection} (${n.sig.sentimentLabel}) | HTF (${n.sig.higherTimeframe}): ${n.sig.higherTimeframeBias} | Signal: ${n.sig.state} | Confluence: ${n.sig.confluenceScore.score}/100`,
+      `• SENSEX: ${s.quote?.ltp ?? 'DATA_UNAVAILABLE'} | Direction: ${s.sig.marketDirection} (${s.sig.sentimentLabel}) | HTF (${s.sig.higherTimeframe}): ${s.sig.higherTimeframeBias} | Signal: ${s.sig.state} | Confluence: ${s.sig.confluenceScore.score}/100`,
+      `• Confirmed Setups: ${confirmedList.length > 0 ? confirmedList.map((c) => `${c.index} (${c.state})`).join(', ') : 'None confirmed currently (WAIT / NO_TRADE)'}`,
     ].join('\n');
     structuredData = { nifty: n.sig, sensex: s.sig };
-  } else if (msg.includes('sensex')) {
-    toolCallsUsed.push('market.quote(SENSEX)', 'strategy.analyse(SENSEX)', 'optionChain.select(SENSEX)');
-    const s = runAnalysis('SENSEX');
-    reply = [
-      `SENSEX Analysis (5m, Demo Feed):`,
-      `• Spot: ${s.quote.ltp} | Direction: ${s.sig.marketDirection} | HTF Bias: ${s.sig.higherTimeframeBias} | Signal: ${s.sig.state}`,
-      `• Entry Condition: ${s.sig.entryCondition}`,
-      `• Stop Loss: ${s.sig.stopLoss ?? 'N/A'} | T1: ${s.sig.target1 ?? 'N/A'} | T2: ${s.sig.target2 ?? 'N/A'}`,
-      s.opt.selected
-        ? `• Option Candidate: ${s.opt.selected.tradingSymbol} @ ₹${s.opt.selected.ltp} | Sizing: ${s.opt.sizing?.permissibleLots ?? 0} lot(s), Est. Risk ₹${s.opt.sizing?.potentialLossAtStopInr ?? 0}`
-        : `• Option Selection: NO_TRADE (${s.opt.reasons.join('; ')})`,
-    ].join('\n');
-    structuredData = { signal: s.sig, option: s.opt };
-  } else if (msg.includes('youtube') || msg.includes('stream') || msg.includes('transcript')) {
-    toolCallsUsed.push('stream.events()', 'stream.compareWithTechnical()');
-    reply = latestInst
-      ? `Latest Stream Extraction (${latestInst.timestampIst}): "${latestInst.evidenceExcerpt}" -> Action: ${latestInst.action}, Validation: ${latestInst.validationStatus}${latestInst.rejectionReasons.length ? ` (${latestInst.rejectionReasons.join('; ')})` : ''}.`
+  } else if (msg.includes('youtube') || msg.includes('stream') || msg.includes('trader') || msg.includes('transcript')) {
+    toolCallsUsed.push('stream.events()', 'stream.latestInstruction()');
+    deterministicReply = latestInst
+      ? `Latest Stream Instruction (${latestInst.timestampIst}, ${latestInst.validationStatus}): "${latestInst.evidenceExcerpt}" -> Action: ${latestInst.action}, Index: ${latestInst.index ?? 'Unspecified'}, Strike: ${latestInst.strike ?? 'Unspecified'} ${latestInst.optionType ?? ''}${latestInst.rejectionReasons.length ? ` | Notes: ${latestInst.rejectionReasons.join('; ')}` : ''}.`
       : 'No stream instructions extracted yet.';
     structuredData = { latestInstruction: latestInst };
+  } else if (msg.includes('rejected') || msg.includes('reject') || msg.includes('kyun')) {
+    toolCallsUsed.push('strategy.rejectionReasons()', 'orders.rejected()');
+    const n = await runDeterministicTools('NIFTY 50');
+    const rejectedOrders = [...state.paperOrders, ...state.liveOrders].filter(
+      (o) => o.status === 'REJECTED' || o.rejectionReason,
+    );
+    deterministicReply = [
+      `Rejection & Guard Reasons:`,
+      `• Strategy Conflicting/Blocking Evidence: ${n.sig.conflictingEvidence.join(' | ') || 'None'}`,
+      rejectedOrders.length > 0
+        ? `• Rejected Orders: ${rejectedOrders.slice(0, 3).map((o) => `${o.orderId} (${o.rejectionReason})`).join('; ')}`
+        : `• Rejected Orders: None in current session.`,
+      latestInst && latestInst.validationStatus !== 'VALID'
+        ? `• Latest Stream Rejection (${latestInst.validationStatus}): ${latestInst.rejectionReasons.join('; ')}`
+        : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+    structuredData = { signal: n.sig, rejectedOrders: rejectedOrders.slice(0, 5) };
   } else if (msg.includes('position') || msg.includes('open')) {
     toolCallsUsed.push('brokers.positions()');
     const pos = state.paperPositions;
-    reply =
+    deterministicReply =
       pos.length > 0
         ? pos
             .map(
               (p) =>
-                `• ${p.tradingSymbol} (${p.executionMode}): Qty ${p.remainingQuantity} @ Avg ₹${p.averageEntryPrice} | CMP ₹${p.currentMarketPrice} | Unrealized P&L ₹${p.unrealizedPnlInr} | SL ₹${p.stopLoss ?? 'None'}`,
+                `• ${p.tradingSymbol} (${p.executionMode}): Qty ${p.remainingQuantity} @ Avg ₹${p.averageEntryPrice} | CMP ₹${p.currentMarketPrice} | Unrealized ₹${p.unrealizedPnlInr} | SL ₹${p.stopLoss ?? 'None'}`,
             )
             .join('\n')
         : 'No open positions currently.';
     structuredData = { positions: pos };
-  } else if (msg.includes('order') || msg.includes('pending') || msg.includes('preview')) {
-    toolCallsUsed.push('orders.status()');
-    reply = `Orders in ledger: ${state.paperOrders.length} paper order(s), ${state.liveOrders.length} live order(s). To prepare a new order proposal, use the Trading Terminal or Order Book preview workflow with explicit confirmation (AI cannot authorize real-money orders).`;
-    structuredData = { paperOrders: state.paperOrders.slice(0, 5) };
-  } else if (msg.includes('performance') || msg.includes('today') || msg.includes('report')) {
+  } else if (msg.includes('report') || msg.includes('performance') || msg.includes('today')) {
     toolCallsUsed.push('reports.daily()');
     const r = getDemoDailyReport();
-    reply = `Daily Report (${r.reportDateIst}, ${r.isSimulated ? 'Simulated' : 'Live'}): Trades ${r.totalTrades}, Win ${r.winningTrades}, Loss ${r.losingTrades}, Net P&L ₹${r.netPnlInr} (after ₹${r.totalChargesInr} charges).`;
+    deterministicReply = `Daily Report (${r.reportDateIst}, ${r.isSimulated ? 'Simulated' : 'Live'}): Trades ${r.totalTrades}, Net P&L ₹${r.netPnlInr} (Charges ₹${r.totalChargesInr}).`;
     structuredData = { report: r };
   } else {
-    toolCallsUsed.push('market.quote(NIFTY 50)', 'strategy.analyse(NIFTY 50)', 'optionChain.select(NIFTY 50)');
-    const n = runAnalysis('NIFTY 50');
-    reply = [
-      `NIFTY 50 Analysis (5m, Demo Feed):`,
-      `• Spot: ${n.quote.ltp} | Direction: ${n.sig.marketDirection} | HTF Bias: ${n.sig.higherTimeframeBias} | Signal: ${n.sig.state} | Rule Confluence: ${n.sig.confluenceScore.score}/100`,
-      `• Supporting: ${n.sig.supportingEvidence.join(' | ') || 'None'}`,
-      `• Conflicting/Guards: ${n.sig.conflictingEvidence.join(' | ') || 'None'}`,
-      n.opt.selected
-        ? `• Option Candidate: ${n.opt.selected.tradingSymbol} @ ₹${n.opt.selected.ltp} (${n.opt.sizing?.permissibleLots ?? 0} lot, Risk ₹${n.opt.sizing?.potentialLossAtStopInr ?? 0})`
-        : `• Option Selection: NO_TRADE`,
+    const targetIdx: 'NIFTY 50' | 'SENSEX' = msg.includes('sensex') ? 'SENSEX' : 'NIFTY 50';
+    toolCallsUsed.push(
+      `market.quote(${targetIdx})`,
+      `strategy.analyse(${targetIdx})`,
+      `optionChain.select(${targetIdx})`,
+      `capital.calculate(${targetIdx})`,
+    );
+    const res = await runDeterministicTools(targetIdx);
+    const cand = res.sig.optionCandidate;
+    deterministicReply = [
+      `${targetIdx} Deterministic Analysis (${res.sig.signalTimeframe}, HTF ${res.sig.higherTimeframe}, ${res.allowDemo ? 'Demo Feed' : 'Live Feed'}):`,
+      `• Spot: ${res.quote?.ltp ?? 'DATA_UNAVAILABLE'} | Direction: ${res.sig.marketDirection} (${res.sig.sentimentLabel}) | HTF Bias: ${res.sig.higherTimeframeBias} | Signal: ${res.sig.state}`,
+      `• Entry Condition: ${res.sig.entryCondition}`,
+      `• Index Levels: SL ${res.sig.stopLoss ?? 'N/A'} | T1 ${res.sig.target1 ?? 'N/A'} | T2 ${res.sig.target2 ?? 'N/A'} | T3 ${res.sig.target3 ?? 'N/A'}`,
+      cand
+        ? `• Option Candidate: ${cand.tradingSymbol} @ ₹${cand.ltp} (${cand.optionType}) | Lots: ${cand.permissibleLots} (${cand.quantity} qty) | Capital Required: ₹${cand.requiredPremiumInr} | Est. Charges: ₹${cand.estimatedChargesInr} | Potential Loss @ SL: ₹${cand.potentialLossAtStopInr} | Conditional Profit @ T1: ₹${cand.conditionalTargetProfitInr} (R:R ${cand.riskRewardRatio})`
+        : `• Option Candidate: NO_TRADE (${res.sig.blockedReason ?? res.opt.reasons.join('; ')})`,
+      `• Supporting: ${res.sig.supportingEvidence.join(' | ') || 'None'}`,
+      `• Conflicting: ${res.sig.conflictingEvidence.join(' | ') || 'None'}`,
     ].join('\n');
-    structuredData = { signal: n.sig, option: n.opt };
+    structuredData = { signal: res.sig, option: res.opt };
+  }
+
+  // Optional OpenAI-compatible natural language synthesis strictly grounded in tool outputs
+  let finalReply = deterministicReply;
+  let aiProviderUsed = false;
+  const aiKey = process.env.AI_PROVIDER_API_KEY?.trim();
+  const aiBase = (process.env.AI_PROVIDER_BASE_URL || 'https://api.openai.com/v1').replace(/\/$/, '');
+  const aiModel = process.env.AI_MODEL_CHAT || 'gpt-4o-mini';
+
+  if (aiKey) {
+    try {
+      const llmRes = await fetch(`${aiBase}/chat/completions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${aiKey}`,
+        },
+        body: JSON.stringify({
+          model: aiModel,
+          temperature: 0.1,
+          messages: [
+            {
+              role: 'system',
+              content:
+                'You are Liquidity Intelligence Assistant. Answer ONLY using the verified deterministic tool outputs provided below. Never invent prices, strikes, win probabilities, or broker fills, and never authorize live orders. Reply in the same language (English, Hindi, or Hinglish) as the user.',
+            },
+            {
+              role: 'user',
+              content: `User Question (${isHindiOrHinglish ? 'Hindi/Hinglish context' : 'English'}): ${parsed.data.message}\n\nVerified Backend Tool Summary:\n${deterministicReply}`,
+            },
+          ],
+        }),
+        signal: AbortSignal.timeout(8000),
+      });
+      if (llmRes.ok) {
+        const json = (await llmRes.json()) as {
+          choices?: Array<{ message?: { content?: string } }>;
+        };
+        const content = json.choices?.[0]?.message?.content?.trim();
+        if (content) {
+          finalReply = content;
+          aiProviderUsed = true;
+        }
+      }
+    } catch {
+      // Safe deterministic fallback if AI provider times out
+    }
   }
 
   return NextResponse.json({
-    reply,
+    reply: finalReply,
+    deterministicSummary: deterministicReply,
+    aiProviderUsed,
     toolCallsUsed,
     structuredData,
     disclaimer:
-      'Responses are strictly grounded in deterministic backend tools. AI never fabricates prices, win probabilities, or authorizes real-money orders.',
+      'Strictly grounded in deterministic backend tools. AI never invents live market data or authorizes real-money orders.',
   });
 }

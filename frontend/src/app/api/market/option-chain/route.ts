@@ -1,7 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { IndexSymbolSchema } from '@liquidity-intelligence/shared-types';
 import { getDemoOptionChain } from '@liquidity-intelligence/strategy-engine';
+import { isDemoModeEnabled } from '@/lib/server/auth';
+import { getBrokerAdapter } from '@/lib/server/brokers/registry';
 import { requireAuthorizedRequest } from '@/lib/server/http';
+import { getServerState } from '@/lib/server/store';
 
 export async function GET(req: NextRequest) {
   const auth = await requireAuthorizedRequest(req, 'market-option-chain');
@@ -13,5 +16,31 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: 'Invalid index.' }, { status: 400 });
   }
 
-  return NextResponse.json(getDemoOptionChain(parsed.data));
+  const state = getServerState();
+  const provider = state.activeMarketDataProvider;
+
+  if (isDemoModeEnabled() && provider === 'mock') {
+    return NextResponse.json(getDemoOptionChain(parsed.data));
+  }
+
+  if (provider !== 'mock') {
+    const liveChain = await getBrokerAdapter(provider)
+      .getOptionChain(parsed.data)
+      .catch(() => null);
+    if (liveChain) {
+      return NextResponse.json(liveChain);
+    }
+  }
+
+  return NextResponse.json(
+    {
+      index: parsed.data,
+      status: 'DATA_UNAVAILABLE',
+      freshness: 'STALE',
+      isSimulated: false,
+      error: `Live option chain unavailable from provider (${provider}). Silent demo fallback is disabled.`,
+      rows: [],
+    },
+    { status: 503 },
+  );
 }

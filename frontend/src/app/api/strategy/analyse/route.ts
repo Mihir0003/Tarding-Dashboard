@@ -11,6 +11,8 @@ import {
   getDemoOptionChain,
   selectBestOptionContract,
 } from '@liquidity-intelligence/strategy-engine';
+import { isDemoModeEnabled } from '@/lib/server/auth';
+import { getBrokerAdapter } from '@/lib/server/brokers/registry';
 import { requireAuthorizedRequest } from '@/lib/server/http';
 import { checkPineSourceFiles, getServerState } from '@/lib/server/store';
 
@@ -32,9 +34,30 @@ export async function POST(req: NextRequest) {
 
   const state = getServerState();
   const mode = parsed.data.strategyMode ?? state.strategyMode;
-  const candles = generateDemoCandles(parsed.data.index, parsed.data.timeframe, 140);
-  const htfCandles = generateDemoCandles(parsed.data.index, '1h', 80);
-  const optionChain = getDemoOptionChain(parsed.data.index);
+  const provider = state.activeMarketDataProvider;
+  const allowDemo = isDemoModeEnabled() && provider === 'mock';
+
+  const candles = allowDemo
+    ? generateDemoCandles(parsed.data.index, parsed.data.timeframe, 140)
+    : await getBrokerAdapter(provider)
+        .getCandles(parsed.data.index, parsed.data.timeframe, 140)
+        .catch(() => []);
+  const htfCandles = allowDemo
+    ? generateDemoCandles(parsed.data.index, '1h', 80)
+    : await getBrokerAdapter(provider)
+        .getCandles(parsed.data.index, '1h', 80)
+        .catch(() => []);
+  const optionChain = allowDemo
+    ? getDemoOptionChain(parsed.data.index)
+    : await getBrokerAdapter(provider)
+        .getOptionChain(parsed.data.index)
+        .catch(() => null);
+  const dataFreshness = allowDemo
+    ? 'DEMO'
+    : candles.length >= 30 && optionChain
+      ? 'LIVE'
+      : 'STALE';
+
   const pineFiles = checkPineSourceFiles();
   const activeBroker = state.brokers.find(
     (b) => b.brokerId === state.activeExecutionBroker,
@@ -48,7 +71,7 @@ export async function POST(req: NextRequest) {
     strategyMode: mode,
     candles,
     htfCandles,
-    dataFreshness: 'DEMO',
+    dataFreshness,
     optionChain,
     riskSettings: state.riskSettings,
     brokerFundsInr: activeBroker?.availableFundsInr,
@@ -56,7 +79,7 @@ export async function POST(req: NextRequest) {
     indicatorsConfig: state.indicators,
     combinedSettings: state.strategySettings,
     ...pineFiles,
-    indiaVix: 13.65,
+    indiaVix: allowDemo ? 13.65 : null,
   });
 
   const optionSelection = selectBestOptionContract({
@@ -69,6 +92,6 @@ export async function POST(req: NextRequest) {
   return NextResponse.json({
     signal,
     optionSelection,
-    isSimulated: true,
+    isSimulated: allowDemo,
   });
 }

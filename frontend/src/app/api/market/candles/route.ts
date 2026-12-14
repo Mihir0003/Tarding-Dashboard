@@ -4,7 +4,10 @@ import {
   computeIndicatorSnapshot,
   generateDemoCandles,
 } from '@liquidity-intelligence/strategy-engine';
+import { isDemoModeEnabled } from '@/lib/server/auth';
+import { getBrokerAdapter } from '@/lib/server/brokers/registry';
 import { requireAuthorizedRequest } from '@/lib/server/http';
+import { getServerState } from '@/lib/server/store';
 
 export async function GET(req: NextRequest) {
   const auth = await requireAuthorizedRequest(req, 'market-candles');
@@ -20,16 +23,51 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: 'Invalid index or timeframe parameter.' }, { status: 400 });
   }
 
-  const candles = generateDemoCandles(parsedIndex.data, parsedTf.data, count);
-  const indicators = computeIndicatorSnapshot(candles, 5);
+  const state = getServerState();
+  const provider = state.activeMarketDataProvider;
 
-  return NextResponse.json({
-    index: parsedIndex.data,
-    timeframe: parsedTf.data,
-    freshness: 'DEMO',
-    sourceLabel: 'Demo Synthetic Feed',
-    isSimulated: true,
-    candles,
-    indicators,
-  });
+  if (isDemoModeEnabled() && provider === 'mock') {
+    const candles = generateDemoCandles(parsedIndex.data, parsedTf.data, count);
+    const indicators = computeIndicatorSnapshot(candles, 5);
+    return NextResponse.json({
+      index: parsedIndex.data,
+      timeframe: parsedTf.data,
+      freshness: 'DEMO',
+      sourceLabel: 'Demo Synthetic Feed',
+      isSimulated: true,
+      candles,
+      indicators,
+    });
+  }
+
+  if (provider !== 'mock') {
+    const liveCandles = await getBrokerAdapter(provider)
+      .getCandles(parsedIndex.data, parsedTf.data, count)
+      .catch(() => []);
+    if (liveCandles.length > 0) {
+      return NextResponse.json({
+        index: parsedIndex.data,
+        timeframe: parsedTf.data,
+        freshness: 'LIVE',
+        sourceLabel: `${provider} Historical/Live Candles`,
+        isSimulated: false,
+        candles: liveCandles,
+        indicators: computeIndicatorSnapshot(liveCandles, 5),
+      });
+    }
+  }
+
+  return NextResponse.json(
+    {
+      index: parsedIndex.data,
+      timeframe: parsedTf.data,
+      status: 'DATA_UNAVAILABLE',
+      freshness: 'STALE',
+      isSimulated: false,
+      error: `Live candle data unavailable from provider (${provider}). Silent demo fallback is disabled.`,
+      candles: [],
+      indicators: null,
+    },
+    { status: 503 },
+  );
 }

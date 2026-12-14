@@ -15,10 +15,36 @@ import {
   getDemoQuote,
 } from '@liquidity-intelligence/strategy-engine';
 import { getServerState } from '../store';
-import { BrokerOrderResult, IBrokerAdapter } from './types';
+import {
+  BrokerAccountProfile,
+  BrokerCapabilities,
+  BrokerOrderResult,
+  IBrokerAdapter,
+} from './types';
 
 export class MockBrokerAdapter implements IBrokerAdapter {
   readonly brokerId = 'mock' as const;
+
+  getCapabilities(): BrokerCapabilities {
+    return {
+      supportsLiveQuotes: true,
+      supportsHistoricalCandles: true,
+      supportsOptionChain: true,
+      supportsNativeStopLoss: true,
+      supportsTrailingStop: true,
+      supportsOrderModify: true,
+      supportsPartialExit: true,
+      notes: 'Simulated local MockBroker supports all paper/demo workflow capabilities.',
+    };
+  }
+
+  async getAccountProfile(): Promise<BrokerAccountProfile> {
+    return {
+      clientId: 'MOCK-DEMO-001',
+      name: 'Personal Paper Account (Simulated)',
+      segments: ['NFO', 'BFO'],
+    };
+  }
 
   async getStatus(): Promise<BrokerAccountSummary> {
     const state = getServerState();
@@ -100,6 +126,10 @@ export class MockBrokerAdapter implements IBrokerAdapter {
 
   async getOrders(): Promise<OrderTicket[]> {
     return getServerState().paperOrders;
+  }
+
+  async getTradeBook(): Promise<OrderTicket[]> {
+    return getServerState().paperOrders.filter((o) => o.status === 'FILLED');
   }
 
   async placeOrder(ticket: OrderTicket): Promise<BrokerOrderResult> {

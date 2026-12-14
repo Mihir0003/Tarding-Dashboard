@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { StreamSessionConfigSchema } from '@liquidity-intelligence/shared-types';
 import { requireAuthorizedRequest } from '@/lib/server/http';
-import { appendAuditLog, getServerState } from '@/lib/server/store';
+import { appendAuditLog, getServerState, persistServerState } from '@/lib/server/store';
 import { extractYouTubeVideoId } from '@/lib/server/youtube';
 
 export async function POST(req: NextRequest) {
@@ -40,6 +40,7 @@ export async function POST(req: NextRequest) {
     `Started stream monitoring (${parsed.data.providerType}, ${parsed.data.strategyMode})`,
     auth.user.email,
   );
+  await persistServerState();
 
   return NextResponse.json({
     streamState: state.streamState,
