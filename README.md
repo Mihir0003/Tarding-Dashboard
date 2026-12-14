@@ -2,39 +2,37 @@
 
 Personal AI-Powered Multi-Broker Indian F&O Trading Platform for **NIFTY 50** and **SENSEX**.
 
-> **Safety & Status Notice:**
-> - **Demo Mode is enabled by default** (`NEXT_PUBLIC_DEMO_MODE=true`) and **live real-money execution is locked** (`LIVE_TRADING_ENABLED=false`).
-> - Original third-party Pine Script source files (`strategies/pine/liquidity-hunter.pine` and `strategies/pine/htf-sweep-cisd.pine`) are **not included** yet; those strategy modes are explicitly guarded and return `PENDING_PINE_SOURCE` / `NO_TRADE` until provided.
-> - Real-money broker integrations (Groww Trading API, Angel One SmartAPI) require official credentials, static IP verification (for Angel One), and regulatory compliance verification before enabling.
+- **GitHub Repository**: https://github.com/Mihir0003/Tarding-Dashboard.git (`main`)
+- **Default Mode**: Demo / Paper Trading (`NEXT_PUBLIC_DEMO_MODE=true`, `LIVE_TRADING_ENABLED=false`)
 
 ## Monorepo Layout
 
-- `frontend/` — Next.js App Router (16 terminal pages, API routes, TradingView Lightweight Charts, Tailwind CSS, Vitest, Playwright)
+- `frontend/` — Next.js App Router (16 terminal pages, API routes, TradingView Lightweight Charts, Tailwind CSS, Vitest, Playwright, [vercel.json](frontend/vercel.json))
 - `backend/` — Python FastAPI persistent worker & market session service (Pydantic, WebSockets, Fernet token encryption, Pytest)
 - `packages/shared-types/` — Shared Zod schemas and TypeScript contracts
-- `packages/strategy-engine/` — Deterministic TypeScript indicators, option-chain selector, capital/risk engine, Hindi/English/Hinglish stream extractor, signal engine, and causal backtester
-- `strategies/pine/` — Placeholder location for user-supplied Pine Script files
-- `supabase/migrations/` — PostgreSQL schema with UTC timestamps and Row Level Security
-- `docs/` — Architecture, setup, strategy, broker, YouTube, risk, security, DB, API, deployment, test, status, and limitations documentation
+- `packages/strategy-engine/` — Deterministic TypeScript indicators, MTF aggregation, market structure, option-chain selector, capital/risk engine, Hindi/English/Hinglish stream extractor, automated stream paper-trader, signal engine, and causal backtester
+- `strategies/pine/` — Placeholder location for user-supplied Pine Script files (`*.pine` excluded from Git)
+- `supabase/migrations/` — 25-table PostgreSQL schema with UTC timestamps and Row Level Security
+- `render.yaml` — Render Blueprint for persistent Python FastAPI backend & stream worker
+- `.github/workflows/ci.yml` — GitHub Actions CI pipeline (typecheck, lint, Vitest, Pytest, Next.js build)
+- `docs/` — Complete architecture, setup, strategy, broker, YouTube, risk, security, DB, API, deployment, test, status, and limitations documentation
 
 ## Quick Local Commands
 
 ```bash
-# Install workspace dependencies
 npm install
-
-# Build shared packages & run typecheck, lint, and TypeScript tests
 npm run build:packages
 npm run typecheck
 npm run lint
 npm run test
-
-# Run Python backend tests
 PYTHONPATH=backend python3 -m pytest backend/tests -v
+npm run build
+NO_PROXY=127.0.0.1,localhost npm run test:e2e
+```
 
-# Start Next.js frontend (http://localhost:3000)
-npm run dev
-
-# Start FastAPI backend (http://localhost:8000)
-npm run backend:dev
+Start locally:
+```bash
+cp .env.example frontend/.env.local
+npm run dev          # Frontend on http://localhost:3000
+npm run backend:dev  # FastAPI backend on http://localhost:8000
 ```

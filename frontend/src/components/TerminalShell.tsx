@@ -195,7 +195,6 @@ export function TerminalShell({ children }: { children: React.ReactNode }) {
             className="fixed inset-0 bg-black/60 backdrop-blur-xs"
           />
           <aside
-            aria-label="Mobile Navigation"
             className="relative z-10 flex w-72 max-w-[82vw] flex-col bg-[var(--bg-panel)] border-r border-[var(--border-subtle)] h-full"
           >
             <div className="flex h-14 items-center justify-between border-b border-[var(--border-subtle)] px-4">
@@ -209,7 +208,7 @@ export function TerminalShell({ children }: { children: React.ReactNode }) {
                 <X className="h-5 w-5" />
               </button>
             </div>
-            <nav className="flex-1 overflow-y-auto overscroll-contain p-3 space-y-1">
+            <nav aria-label="Mobile Navigation" className="flex-1 overflow-y-auto overscroll-contain p-3 space-y-1">
               {NAV_ITEMS.map((item) => {
                 const Icon = item.icon;
                 const active = pathname === item.href;

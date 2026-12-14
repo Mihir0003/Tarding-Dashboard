@@ -35,8 +35,11 @@ playwright-report/
 test-results/
 blob-report/
 
-# Vercel / Render / OS
+# Vercel / Render / OS / Temp / Third-party Pine scripts
 .vercel/
 .DS_Store
 Thumbs.db
 *.log
+*.tmp
+*.bak
+strategies/pine/*.pine
