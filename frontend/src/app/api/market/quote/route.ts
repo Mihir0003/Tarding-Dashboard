@@ -9,6 +9,9 @@ import { getBrokerAdapter } from '@/lib/server/brokers/registry';
 import { requireAuthorizedRequest } from '@/lib/server/http';
 import { getServerState } from '@/lib/server/store';
 
+export const dynamic = 'force-dynamic';
+export const revalidate = 0;
+
 async function resolveQuote(index: IndexSymbol): Promise<
   { ok: true; quote: MarketQuote } | { ok: false; error: string }
 > {

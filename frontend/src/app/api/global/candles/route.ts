@@ -8,6 +8,9 @@ import {
 import { fetchGlobalCandlesWithFallback } from '@/lib/server/marketData/providerRouter';
 import { getServerState } from '@/lib/server/store';
 
+export const dynamic = 'force-dynamic';
+export const revalidate = 0;
+
 export async function GET(req: NextRequest) {
   const instrumentId =
     req.nextUrl.searchParams.get('instrumentId') ?? getServerState().selectedGlobalInstrumentId;

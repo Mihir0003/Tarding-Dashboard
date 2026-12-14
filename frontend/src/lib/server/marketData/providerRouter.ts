@@ -161,7 +161,7 @@ export async function fetchGlobalQuoteWithFallback(
     if (pid === 'groww' || pid === 'angel_one') {
       const res = await fetchIndianBrokerQuote(pid, instrument);
       if (res.ok) {
-        if (!fetchImpl) setCached(cacheKey, res, 8000);
+        if (!fetchImpl) setCached(cacheKey, res, 1500);
         return res;
       }
       if (res.statusCode === 'AUTHENTICATION_REQUIRED') sawAuthRequired = true;
@@ -173,7 +173,7 @@ export async function fetchGlobalQuoteWithFallback(
     if (!adapter || !instrument.providerSymbols[pid]) continue;
     const res = await adapter.getQuote(instrument);
     if (res.ok) {
-      if (!fetchImpl) setCached(cacheKey, res, 8000);
+      if (!fetchImpl) setCached(cacheKey, res, 1500);
       return res;
     }
     if (res.statusCode === 'AUTHENTICATION_REQUIRED') sawAuthRequired = true;
@@ -209,6 +209,8 @@ export async function fetchGlobalCandlesWithFallback(
     };
   }
 
+  const isLongHistory = timeframe === '1d' || timeframe === '1w' || timeframe === '1M';
+  const candleTtlMs = isLongHistory ? 30_000 : 4_000;
   const cacheKey = `candles:${instrument.id}:${timeframe}:${count}`;
   if (!fetchImpl) {
     const cached = getCached<ProviderCandlesResult>(cacheKey);
@@ -239,7 +241,7 @@ export async function fetchGlobalCandlesWithFallback(
           provider: 'Angel One SmartAPI',
           statusCode: 'OK',
         };
-        if (!fetchImpl) setCached(cacheKey, out, 25_000);
+        if (!fetchImpl) setCached(cacheKey, out, candleTtlMs);
         return out;
       }
       errors.push(`angel_one: No historical bars returned for ${instrument.symbol}`);
@@ -250,7 +252,7 @@ export async function fetchGlobalCandlesWithFallback(
     if (!adapter || !instrument.providerSymbols[pid]) continue;
     const res = await adapter.getHistoricalCandles(instrument, timeframe, count);
     if (res.ok && res.candles.length > 0) {
-      if (!fetchImpl) setCached(cacheKey, res, 25_000);
+      if (!fetchImpl) setCached(cacheKey, res, candleTtlMs);
       return res;
     }
     if (res.statusCode === 'AUTHENTICATION_REQUIRED') sawAuthRequired = true;

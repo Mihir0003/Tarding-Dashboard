@@ -12,6 +12,9 @@ import { getAllMarketDataProviderHealth } from '@/lib/server/marketData/provider
 import { getIndianMarketSessionInfo } from '@/lib/server/marketSession';
 import { checkPineSourceFiles, getServerState } from '@/lib/server/store';
 
+export const dynamic = 'force-dynamic';
+export const revalidate = 0;
+
 export async function GET() {
   const state = getServerState();
   const pineFiles = checkPineSourceFiles();

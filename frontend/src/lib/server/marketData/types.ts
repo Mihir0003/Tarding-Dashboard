@@ -126,6 +126,7 @@ export async function fetchWithRetry(
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
       const res = await fetchImpl(url, {
+        cache: 'no-store',
         ...init,
         signal: init.signal ?? AbortSignal.timeout(6500),
       });

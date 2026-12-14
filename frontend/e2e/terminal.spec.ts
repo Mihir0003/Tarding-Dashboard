@@ -41,11 +41,55 @@ test.describe('Liquidity Intelligence V4 Global Terminal E2E Suite', () => {
     }
 
     await page.goto('/');
-    await expect(page.getByText('Global Watchlist')).toBeVisible();
+    await expect(page.getByText('Global Watchlist (Live Stream)')).toBeVisible();
+    await expect(page.getByText('Live Feed & Latency Telemetry')).toBeVisible();
     await expect(page.getByRole('button', { name: 'CRYPTO' })).toBeVisible();
     await expect(page.getByRole('button', { name: 'INDIA' })).toBeVisible();
     await expect(page.getByRole('button', { name: 'USA' })).toBeVisible();
     expect(errors).toEqual([]);
+  });
+
+  test('streams WebSocket ticker events live without clicking Refresh Feed', async ({ page }) => {
+    // Provide controlled WebSocket stream so CI/offline environments deterministically verify tick-to-screen live updates
+    await page.addInitScript(() => {
+      const OrigWS = window.WebSocket;
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      (window as any).WebSocket = class MockCoinbaseWS {
+        onopen: (() => void) | null = null;
+        onmessage: ((evt: { data: string }) => void) | null = null;
+        onclose: (() => void) | null = null;
+        onerror: (() => void) | null = null;
+        readyState = 1;
+        constructor(url: string) {
+          if (!url.includes('coinbase') && !url.includes('kraken') && !url.includes('binance')) {
+            return new OrigWS(url) as unknown as MockCoinbaseWS;
+          }
+          setTimeout(() => {
+            this.onopen?.();
+            this.onmessage?.({
+              data: JSON.stringify({
+                type: 'ticker',
+                sequence: 500001,
+                product_id: 'BTC-USD',
+                price: '101456.78',
+                open_24h: '100000.00',
+                high_24h: '102000.00',
+                low_24h: '99500.00',
+                volume_24h: '9500.1',
+                last_size: '0.02',
+                time: new Date().toISOString(),
+              }),
+            });
+          }, 120);
+        }
+        send() {}
+        close() {}
+      };
+    });
+
+    await page.goto('/');
+    await expect(page.getByText('LIVE STREAMING')).toBeVisible();
+    await expect(page.getByText('101,456.78').first()).toBeVisible();
   });
 
   test('authentication, market switching, capital calculator, brokers NOT_CONNECTED check, and live stream UI work', async ({ page }) => {

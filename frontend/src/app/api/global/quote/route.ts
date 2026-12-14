@@ -6,6 +6,13 @@ import {
 import { fetchGlobalQuoteWithFallback } from '@/lib/server/marketData/providerRouter';
 import { getServerState } from '@/lib/server/store';
 
+export const dynamic = 'force-dynamic';
+export const revalidate = 0;
+
+const NO_STORE_HEADERS = {
+  'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate',
+};
+
 export async function GET(req: NextRequest) {
   const instrumentId = req.nextUrl.searchParams.get('instrumentId');
   const watchlistMode = req.nextUrl.searchParams.get('watchlist') === 'true';
@@ -30,10 +37,13 @@ export async function GET(req: NextRequest) {
         };
       }),
     );
-    return NextResponse.json({
-      items: results.filter(Boolean),
-      timestampUtc: new Date().toISOString(),
-    });
+    return NextResponse.json(
+      {
+        items: results.filter(Boolean),
+        timestampUtc: new Date().toISOString(),
+      },
+      { headers: NO_STORE_HEADERS },
+    );
   }
 
   const targetId = instrumentId ?? getServerState().selectedGlobalInstrumentId;
@@ -60,12 +70,15 @@ export async function GET(req: NextRequest) {
     );
   }
 
-  return NextResponse.json({
-    instrument,
-    session,
-    status: 'OK',
-    freshness: res.quote.freshness,
-    isSimulated: false,
-    quote: res.quote,
-  });
+  return NextResponse.json(
+    {
+      instrument,
+      session,
+      status: 'OK',
+      freshness: res.quote.freshness,
+      isSimulated: false,
+      quote: res.quote,
+    },
+    { headers: NO_STORE_HEADERS },
+  );
 }

@@ -6,6 +6,9 @@ import { getBrokerAdapter } from '@/lib/server/brokers/registry';
 import { requireAuthorizedRequest } from '@/lib/server/http';
 import { getServerState } from '@/lib/server/store';
 
+export const dynamic = 'force-dynamic';
+export const revalidate = 0;
+
 export async function GET(req: NextRequest) {
   const auth = await requireAuthorizedRequest(req, 'market-option-chain');
   if ('error' in auth) return auth.error;

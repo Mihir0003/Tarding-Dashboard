@@ -11,22 +11,38 @@ export default function OptionChainPage() {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    setSnapshot(null);
-    setErrorMsg(null);
-    setLoading(true);
-    fetch(`/api/market/option-chain?index=${encodeURIComponent(index)}`)
-      .then(async (r) => {
-        const d = await r.json().catch(() => null);
-        if (r.ok && d && Array.isArray(d.rows)) {
-          setSnapshot(d);
-        } else {
-          setErrorMsg(
-            d?.error ??
-              'Live option chain DATA_UNAVAILABLE. Configure Groww or Angel One credentials.',
-          );
-        }
-      })
-      .finally(() => setLoading(false));
+    let active = true;
+    const fetchChain = (initial: boolean) => {
+      if (initial) {
+        setSnapshot(null);
+        setErrorMsg(null);
+        setLoading(true);
+      }
+      fetch(`/api/market/option-chain?index=${encodeURIComponent(index)}`, { cache: 'no-store' })
+        .then(async (r) => {
+          if (!active) return;
+          const d = await r.json().catch(() => null);
+          if (r.ok && d && Array.isArray(d.rows)) {
+            setSnapshot(d);
+            setErrorMsg(null);
+          } else if (initial) {
+            setErrorMsg(
+              d?.error ??
+                'Live option chain DATA_UNAVAILABLE. Configure Groww or Angel One credentials.',
+            );
+          }
+        })
+        .finally(() => {
+          if (active && initial) setLoading(false);
+        });
+    };
+
+    fetchChain(true);
+    const id = setInterval(() => fetchChain(false), 5000);
+    return () => {
+      active = false;
+      clearInterval(id);
+    };
   }, [index]);
 
   return (

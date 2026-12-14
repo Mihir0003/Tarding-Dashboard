@@ -41,6 +41,10 @@ export default function PositionsPage() {
 
   useEffect(() => {
     load();
+    const id = setInterval(() => {
+      void load();
+    }, 5000);
+    return () => clearInterval(id);
   }, []);
 
   const runPaperAction = async (
