@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { isLiveTradingKillSwitchActive } from '@/lib/server/auth';
+import {
+  evaluateLiveComplianceChecklist,
+  getBrokerAdapter,
+} from '@/lib/server/brokers/registry';
 import { requireAuthorizedRequest } from '@/lib/server/http';
 import { appendAuditLog, getServerState } from '@/lib/server/store';
 import { computeOrderApprovalHash } from '@/lib/server/orderHash';
@@ -82,21 +86,43 @@ export async function POST(req: NextRequest) {
   }
 
   if (order.executionMode === 'CONFIRMED_LIVE') {
-    if (isLiveTradingKillSwitchActive()) {
+    const compliance = await evaluateLiveComplianceChecklist({
+      brokerId: order.brokerId,
+      order: {
+        ...order,
+        checks: { ...order.checks, explicitApproved: true },
+      },
+    });
+    if (!compliance.allPassed || isLiveTradingKillSwitchActive()) {
       return NextResponse.json(
         {
-          error:
-            'Real-money live execution is locked (LIVE_TRADING_ENABLED=false). Only Paper Trading / MockBroker execution is enabled.',
+          error: `Real-money live execution blocked: ${compliance.blockers.join(' ')}`,
+          compliance,
         },
         { status: 403 },
       );
     }
-    if (!order.checks.brokerConnected || order.brokerId === 'mock') {
-      return NextResponse.json(
-        { error: 'Verified live broker session is required for CONFIRMED_LIVE orders.' },
-        { status: 412 },
-      );
-    }
+
+    const adapter = getBrokerAdapter(order.brokerId);
+    state.seenIdempotencyKeys.add(order.idempotencyKey);
+    const liveRes = await adapter.placeOrder(order);
+    order.checks.explicitApproved = true;
+    order.status = liveRes.status;
+    order.brokerOrderId = liveRes.brokerOrderId;
+    order.filledQuantity = liveRes.filledQuantity;
+    order.averageFillPrice = liveRes.averageFillPrice;
+    order.rejectionReason = liveRes.success ? null : liveRes.message;
+    order.updatedAtUtc = new Date().toISOString();
+
+    appendAuditLog(
+      'LIVE_ORDER_SUBMIT',
+      `Live order ${order.orderId} (${order.brokerId}) -> ${liveRes.status}: ${liveRes.message}`,
+      auth.user.email,
+    );
+    return NextResponse.json({
+      order,
+      reconciliationRequired: liveRes.uncertainTimeout ?? false,
+    });
   }
 
   if (!order.checks.riskApproved || !order.checks.quoteFresh || !order.checks.instrumentVerified) {

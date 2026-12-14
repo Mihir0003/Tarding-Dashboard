@@ -1,7 +1,14 @@
 from abc import ABC, abstractmethod
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Any, Dict, List, Optional
 from pydantic import BaseModel
+
+
+GROWW_API_BASE = "https://api.groww.in"
+ANGEL_ONE_API_BASE = "https://apiconnect.angelone.in"
+ANGEL_ONE_SCRIP_MASTER_URL = (
+    "https://margincalculator.angelone.in/OpenAPI_File/files/OpenAPIScripMaster.json"
+)
 
 
 class BrokerStatusDTO(BaseModel):
@@ -34,6 +41,40 @@ class OrderResponseDTO(BaseModel):
     filled_quantity: int
     average_price: Optional[float] = None
     message: str
+
+
+def parse_angel_scrip_master(records: List[Dict[str, Any]], index_symbol: str) -> List[Dict[str, Any]]:
+    target_exch = "BFO" if index_symbol == "SENSEX" else "NFO"
+    target_name = "SENSEX" if index_symbol == "SENSEX" else "NIFTY"
+    out: List[Dict[str, Any]] = []
+    for r in records:
+        if r.get("exch_seg") != target_exch or r.get("name") != target_name:
+            continue
+        inst_type = str(r.get("instrumenttype", ""))
+        if not inst_type.startswith("OPT"):
+            continue
+        sym = str(r.get("symbol", ""))
+        if not (sym.endswith("CE") or sym.endswith("PE")):
+            continue
+        raw_strike = float(r.get("strike", 0) or 0)
+        strike = raw_strike / 100.0 if raw_strike > 100000 else raw_strike
+        lot_size = int(float(r.get("lotsize", 0) or 0))
+        if lot_size <= 0:
+            continue
+        out.append(
+            {
+                "exchange": target_exch,
+                "trading_symbol": sym,
+                "instrument_token": str(r.get("token", "")),
+                "underlying": index_symbol,
+                "strike": strike,
+                "expiry": r.get("expiry") or None,
+                "option_type": "CE" if sym.endswith("CE") else "PE",
+                "lot_size": lot_size,
+                "verified": True,
+            }
+        )
+    return out
 
 
 class BrokerAdapter(ABC):
@@ -101,27 +142,27 @@ class MockBrokerAdapter(BrokerAdapter):
 
 
 class GrowwBrokerAdapter(BrokerAdapter):
-    """Official Groww Trading API adapter shell; requires verified token & API plan."""
+    """Official Groww Trade API v1 adapter (https://api.groww.in/v1/...)."""
 
     def __init__(self, api_key: str, access_token: str) -> None:
         self._api_key = api_key
         self._access_token = access_token
 
     def get_status(self) -> BrokerStatusDTO:
-        configured = bool(self._api_key and self._access_token)
+        configured = bool(self._api_key or self._access_token)
         return BrokerStatusDTO(
             broker_id="groww",
             display_name="Groww Trading API",
-            status="CONNECTED" if configured else "REQUIRES_AUTH",
-            market_data_permission=configured,
+            status="CONNECTED" if self._access_token else ("REQUIRES_AUTH" if not configured else "REQUIRES_AUTH"),
+            market_data_permission=bool(self._access_token),
             execution_permission=False,
             available_funds_inr=0.0,
             is_simulated=False,
-            static_ip_required=False,
+            static_ip_required=True,
             static_ip_configured=False,
             notes=(
-                "Official Groww Trading API configured."
-                if configured
+                "Official Groww Trade API v1 configured (daily token expiry ~06:00 IST)."
+                if self._access_token
                 else "Groww API key/access token not configured. Never collect personal Groww passwords."
             ),
         )
@@ -135,12 +176,12 @@ class GrowwBrokerAdapter(BrokerAdapter):
             status="REJECTED",
             filled_quantity=0,
             average_price=None,
-            message="Live Groww order submission requires active LIVE_TRADING_ENABLED=true and verified API credentials.",
+            message="Live Groww order submission requires LIVE_TRADING_ENABLED=true, valid token, and static IP compliance.",
         )
 
 
 class AngelOneBrokerAdapter(BrokerAdapter):
-    """Official Angel One SmartAPI adapter shell; enforces static IP & TOTP requirements."""
+    """Official Angel One SmartAPI adapter (https://apiconnect.angelone.in/rest/...)."""
 
     def __init__(self, api_key: str, client_code: str, static_ip: str) -> None:
         self._api_key = api_key

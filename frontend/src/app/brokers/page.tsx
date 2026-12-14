@@ -4,9 +4,26 @@ import React, { useEffect, useState } from 'react';
 import { BrokerAccountSummary, BrokerId } from '@liquidity-intelligence/shared-types';
 import { Panel } from '@/components/StatusBadges';
 
+interface ComplianceChecklist {
+  brokerAuthorized: boolean;
+  staticIpSatisfied: boolean;
+  marketSessionValid: boolean;
+  instrumentVerified: boolean;
+  availableFundsVerified: boolean;
+  riskLimitsPassed: boolean;
+  dailyLossLimitOk: boolean;
+  quoteFresh: boolean;
+  explicitOrderApproved: boolean;
+  liveKillSwitchUnlocked: boolean;
+  allPassed: boolean;
+  blockers: string[];
+}
+
 export default function BrokersPage() {
   const [brokers, setBrokers] = useState<BrokerAccountSummary[]>([]);
   const [activeBroker, setActiveBroker] = useState<BrokerId>('mock');
+  const [activeDataProvider, setActiveDataProvider] = useState<BrokerId>('mock');
+  const [compliance, setCompliance] = useState<Record<'groww' | 'angel_one', ComplianceChecklist> | null>(null);
   const [message, setMessage] = useState<string | null>(null);
 
   const loadBrokers = async () => {
@@ -15,6 +32,8 @@ export default function BrokersPage() {
       const d = await res.json();
       setBrokers(d.brokers ?? []);
       setActiveBroker(d.activeExecutionBroker ?? 'mock');
+      setActiveDataProvider(d.activeMarketDataProvider ?? 'mock');
+      setCompliance(d.compliance ?? null);
     }
   };
 
@@ -22,29 +41,47 @@ export default function BrokersPage() {
     loadBrokers();
   }, []);
 
-  const handleSelectActive = async (brokerId: BrokerId) => {
+  const handleSelectActive = async (
+    brokerId: BrokerId,
+    target: 'execution' | 'data',
+  ) => {
     setMessage(null);
     const res = await fetch('/api/brokers/connect', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ brokerId, setAsActiveExecution: true }),
+      body: JSON.stringify({
+        brokerId,
+        setAsActiveExecution: target === 'execution',
+        setAsActiveMarketData: target === 'data',
+      }),
     });
     const d = await res.json();
     if (!res.ok) {
       setMessage(d.error ?? 'Failed to switch broker.');
       return;
     }
-    setMessage(`Active execution broker set to ${brokerId}.`);
+    setMessage(
+      `Active ${target === 'execution' ? 'execution broker' : 'market data provider'} set to ${brokerId}.`,
+    );
     await loadBrokers();
   };
 
   return (
     <div className="space-y-4">
-      <div>
-        <h1 className="text-lg font-bold">My Brokers</h1>
-        <p className="text-xs text-[var(--text-secondary)]">
-          Multi-broker abstraction (MockBroker, Groww Trading API, Angel One SmartAPI). Orders never auto-switch or duplicate across brokers.
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h1 className="text-lg font-bold">My Brokers & Compliance Gates</h1>
+          <p className="text-xs text-[var(--text-secondary)]">
+            Official Groww Trade API v1 & Angel One SmartAPI integrations. Credentials live exclusively in secure server env/stores—never imitation password forms or browser localStorage.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={loadBrokers}
+          className="rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-3 py-1.5 text-xs font-semibold text-cyan-300"
+        >
+          Sync Broker Status
+        </button>
       </div>
 
       {message && (
@@ -87,7 +124,7 @@ export default function BrokersPage() {
                 <span>{b.executionPermission ? 'Granted' : 'Locked'}</span>
               </div>
               <div className="flex justify-between">
-                <span className="text-[var(--text-secondary)]">Static IP Required</span>
+                <span className="text-[var(--text-secondary)]">SEBI Static IP Required</span>
                 <span>
                   {b.staticIpRequired
                     ? b.staticIpConfigured
@@ -100,22 +137,71 @@ export default function BrokersPage() {
                 {b.notes}
               </p>
 
-              <button
-                type="button"
-                onClick={() => handleSelectActive(b.brokerId)}
-                disabled={activeBroker === b.brokerId}
-                className={`w-full rounded-lg border py-2 font-semibold ${
-                  activeBroker === b.brokerId
-                    ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-                    : 'border-cyan-500/40 bg-cyan-500/15 text-cyan-300 hover:bg-cyan-500/25'
-                }`}
-              >
-                {activeBroker === b.brokerId ? 'Active Execution Broker' : `Use ${b.displayName}`}
-              </button>
+              <div className="flex gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => handleSelectActive(b.brokerId, 'execution')}
+                  disabled={activeBroker === b.brokerId}
+                  className={`flex-1 rounded-lg border py-2 font-semibold ${
+                    activeBroker === b.brokerId
+                      ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                      : 'border-cyan-500/40 bg-cyan-500/15 text-cyan-300 hover:bg-cyan-500/25'
+                  }`}
+                >
+                  {activeBroker === b.brokerId ? 'Active Execution' : 'Set Execution'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSelectActive(b.brokerId, 'data')}
+                  disabled={activeDataProvider === b.brokerId}
+                  className={`rounded-lg border px-3 py-2 font-semibold ${
+                    activeDataProvider === b.brokerId
+                      ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                      : 'border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {activeDataProvider === b.brokerId ? 'Active Data' : 'Use Data'}
+                </button>
+              </div>
             </div>
           </Panel>
         ))}
       </div>
+
+      {compliance && (
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          {(['groww', 'angel_one'] as const).map((id) => {
+            const c = compliance[id];
+            return (
+              <Panel
+                key={id}
+                title={`${id === 'groww' ? 'Groww' : 'Angel One'} Pre-Live Compliance Gate`}
+                right={
+                  <span className={c.allPassed ? 'text-emerald-400 text-xs font-bold' : 'text-amber-400 text-xs font-bold'}>
+                    {c.allPassed ? 'ALL CHECKS PASSED' : 'LIVE LOCKED'}
+                  </span>
+                }
+              >
+                <div className="grid grid-cols-2 gap-1.5 text-xs">
+                  <div>Broker Auth: <strong>{c.brokerAuthorized ? 'YES' : 'NO'}</strong></div>
+                  <div>Static IP: <strong>{c.staticIpSatisfied ? 'YES' : 'NO'}</strong></div>
+                  <div>Market Session: <strong>{c.marketSessionValid ? 'OPEN' : 'CLOSED'}</strong></div>
+                  <div>Funds Verified: <strong>{c.availableFundsVerified ? 'YES' : 'NO'}</strong></div>
+                  <div>Kill Switch Unlocked: <strong>{c.liveKillSwitchUnlocked ? 'YES' : 'NO'}</strong></div>
+                  <div>Risk & Daily Loss: <strong>{c.riskLimitsPassed && c.dailyLossLimitOk ? 'OK' : 'BLOCKED'}</strong></div>
+                </div>
+                {c.blockers.length > 0 && (
+                  <ul className="mt-2 list-disc pl-4 text-[11px] text-amber-300 space-y-0.5">
+                    {c.blockers.map((blk, i) => (
+                      <li key={i}>{blk}</li>
+                    ))}
+                  </ul>
+                )}
+              </Panel>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }

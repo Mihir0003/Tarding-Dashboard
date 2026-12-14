@@ -4,7 +4,7 @@ from fastapi.testclient import TestClient
 from app.main import app
 from app.core.config import IST_TZ
 from app.core.security import decrypt_broker_token, encrypt_broker_token
-from app.brokers.base import MockBrokerAdapter, OrderRequestDTO
+from app.brokers.base import MockBrokerAdapter, OrderRequestDTO, parse_angel_scrip_master
 from app.services.session_manager import evaluate_market_session
 from app.services.stream_worker import (
     TranscriptExtractionRequest,
@@ -108,3 +108,36 @@ def test_market_session_windows():
 
     holiday_dt = datetime(2026, 12, 25, 10, 30, tzinfo=IST_TZ)  # Christmas holiday
     assert evaluate_market_session(holiday_dt).phase == "HOLIDAY"
+
+
+def test_parse_angel_scrip_master():
+    records = [
+        {
+            "token": "51001",
+            "symbol": "NIFTY17DEC2424450CE",
+            "name": "NIFTY",
+            "expiry": "17DEC2026",
+            "strike": "2445000.000000",
+            "lotsize": "75",
+            "instrumenttype": "OPTIDX",
+            "exch_seg": "NFO",
+        },
+        {
+            "token": "81002",
+            "symbol": "SENSEX18DEC2480500PE",
+            "name": "SENSEX",
+            "expiry": "18DEC2026",
+            "strike": "8050000.000000",
+            "lotsize": "20",
+            "instrumenttype": "OPTIDX",
+            "exch_seg": "BFO",
+        },
+    ]
+    nifty = parse_angel_scrip_master(records, "NIFTY 50")
+    assert len(nifty) == 1
+    assert nifty[0]["lot_size"] == 75
+    assert nifty[0]["strike"] == 24450.0
+    sensex = parse_angel_scrip_master(records, "SENSEX")
+    assert len(sensex) == 1
+    assert sensex[0]["lot_size"] == 20
+    assert sensex[0]["strike"] == 80500.0

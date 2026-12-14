@@ -8,9 +8,9 @@ Verified local runs executed after final code edits:
 | TypeScript Typecheck | `npm run typecheck` | Passed (0 errors) | All 3 workspaces (`shared-types`, `strategy-engine`, `frontend`) |
 | ESLint | `npm run lint` | Passed (0 errors) | `frontend/` |
 | Strategy Engine Unit Tests | `npm --workspace=packages/strategy-engine run test` | Passed (23/23 across 6 files) | Indicators, MTF aggregation, causal market structure, Risk Engine, Hindi Devanagari/Hinglish/English extraction, multi-turn context, corrections, ambiguity, duplicates, stale/negation rejections, automated stream paper-trading, hybrid cross-check, Pine guards, causal backtester |
-| Frontend Contract Tests | `npm --workspace=frontend run test` | Passed (2/2) | Order preview/confirm lifecycle, approval hash verification, naked short rejection, TradingView webhook auth guard |
-| Python Backend Contract Tests | `PYTHONPATH=backend python3 -m pytest backend/tests -v` | Passed (8/8 across 2 files) | Health, broker contracts, Fernet token encryption, MockBroker idempotency, Hinglish/Hindi extraction, IST market session windows, stream worker disconnect/reconnect, restart recovery from disk, stream-end blocking with position reconciliation, YouTube access policy & unconfigured STT guard |
-| Next.js Production Build | `npm run build` | Passed (53/53 routes) | All 16 UI pages + `/login` + all API routes |
+| Frontend Contract Tests | `npm --workspace=frontend run test` | Passed (5/5 across 2 files) | Order preview/confirm lifecycle, approval hash verification, naked short rejection, TradingView webhook auth guard, Angel One ScripMaster NIFTY/SENSEX parser, RFC 6238 TOTP & static IP guard, Groww timeout `UNKNOWN` + reconciliation |
+| Python Backend Contract Tests | `PYTHONPATH=backend python3 -m pytest backend/tests -v` | Passed (9/9 across 2 files) | Health, broker contracts, Angel One ScripMaster Python parser, Fernet token encryption, MockBroker idempotency, Hinglish/Hindi extraction, IST market session windows, stream worker disconnect/reconnect, restart recovery from disk, stream-end blocking with position reconciliation, YouTube access policy & unconfigured STT guard |
+| Next.js Production Build | `npm run build` | Passed (54/54 routes) | All 16 UI pages + `/login` + all API routes |
 
 ## Not Yet Executed (Blocked on External Auth / Missing Sources)
 

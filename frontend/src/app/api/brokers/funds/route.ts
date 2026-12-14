@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { getBrokerAdapter } from '@/lib/server/brokers/registry';
 import { requireAuthorizedRequest } from '@/lib/server/http';
 import { getServerState } from '@/lib/server/store';
 
@@ -7,13 +8,18 @@ export async function GET(req: NextRequest) {
   if ('error' in auth) return auth.error;
 
   const state = getServerState();
-  const active = state.brokers.find((b) => b.brokerId === state.activeExecutionBroker);
+  const adapter = getBrokerAdapter(state.activeExecutionBroker);
+  const funds = await adapter.getFunds().catch(() => ({
+    availableFundsInr: 0,
+    marginUsedInr: 0,
+    isSimulated: state.activeExecutionBroker === 'mock',
+  }));
 
   return NextResponse.json({
     brokerId: state.activeExecutionBroker,
-    availableFundsInr: active?.availableFundsInr ?? 0,
-    marginUsedInr: active?.marginUsedInr ?? 0,
+    availableFundsInr: funds.availableFundsInr,
+    marginUsedInr: funds.marginUsedInr,
     allocatedTradingCapitalInr: state.riskSettings.allocatedTradingCapitalInr,
-    isSimulated: active?.isSimulated ?? true,
+    isSimulated: funds.isSimulated,
   });
 }
