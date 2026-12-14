@@ -35,6 +35,16 @@ export interface AuditLogItem {
   actor: string;
 }
 
+export interface StreamExecutionLog {
+  id: string;
+  timestampUtc: string;
+  instructionId: string;
+  outcome: string;
+  executed: boolean;
+  reason: string;
+  crossCheckSummary?: string;
+}
+
 export interface ServerState {
   activeExecutionBroker: BrokerId;
   activeMarketDataProvider: BrokerId;
@@ -55,6 +65,8 @@ export interface ServerState {
   streamConfig: StreamSessionConfig;
   transcriptEvents: TranscriptEvent[];
   extractedInstructions: ExtractedInstruction[];
+  streamExecutions: StreamExecutionLog[];
+  seenStreamInstructionKeys: Set<string>;
   seenIdempotencyKeys: Set<string>;
   seenWebhookIds: Set<string>;
   auditLogs: AuditLogItem[];
@@ -133,6 +145,8 @@ function createInitialState(): ServerState {
     },
     transcriptEvents: demoEvents,
     extractedInstructions: demoInstructions,
+    streamExecutions: [],
+    seenStreamInstructionKeys: new Set(),
     seenIdempotencyKeys: new Set(['idem-demo-101']),
     seenWebhookIds: new Set(),
     auditLogs: [

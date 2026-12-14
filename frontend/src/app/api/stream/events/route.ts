@@ -5,9 +5,14 @@ import {
   TranscriptEvent,
   TranscriptLanguageSchema,
 } from '@liquidity-intelligence/shared-types';
-import { extractStructuredInstruction } from '@liquidity-intelligence/strategy-engine';
+import {
+  extractStructuredInstruction,
+  generateDemoCandles,
+  getDemoOptionChain,
+  processStreamInstructionForPaperTrading,
+} from '@liquidity-intelligence/strategy-engine';
 import { requireAuthorizedRequest } from '@/lib/server/http';
-import { appendAuditLog, getServerState } from '@/lib/server/store';
+import { appendAuditLog, checkPineSourceFiles, getServerState } from '@/lib/server/store';
 
 const IngestTranscriptSchema = z.object({
   text: z.string().min(2).max(1000),
@@ -15,6 +20,7 @@ const IngestTranscriptSchema = z.object({
   defaultIndex: IndexSymbolSchema.optional(),
   timestampUtc: z.string().optional(),
   isSimulated: z.boolean().default(false),
+  autoPaperExecute: z.boolean().default(true),
 });
 
 export async function GET(req: NextRequest) {
@@ -24,8 +30,12 @@ export async function GET(req: NextRequest) {
   const state = getServerState();
   return NextResponse.json({
     streamState: state.streamState,
+    streamConfig: state.streamConfig,
     transcriptEvents: state.transcriptEvents,
     extractedInstructions: state.extractedInstructions,
+    streamExecutions: state.streamExecutions,
+    paperPositions: state.paperPositions,
+    paperOrders: state.paperOrders,
   });
 }
 
@@ -42,7 +52,10 @@ export async function POST(req: NextRequest) {
   const state = getServerState();
   if (state.streamState === 'STREAM_ENDED') {
     return NextResponse.json(
-      { error: 'Stream has ended; new stream-derived entries are blocked.' },
+      {
+        error:
+          'Stream has ended; new stream-derived entries are blocked while existing positions continue independent reconciliation.',
+      },
       { status: 409 },
     );
   }
@@ -56,7 +69,9 @@ export async function POST(req: NextRequest) {
     timestampIst: istTime,
     language: parsed.data.language,
     text: parsed.data.text,
-    sourceProvider: parsed.data.isSimulated ? 'SIMULATED_STREAM_EVENTS' : 'MANUAL_TRANSCRIPT',
+    sourceProvider: parsed.data.isSimulated
+      ? 'SIMULATED_STREAM_EVENTS'
+      : state.streamConfig.providerType,
     confidence: 1.0,
     isSimulated: parsed.data.isSimulated,
   };
@@ -65,19 +80,64 @@ export async function POST(req: NextRequest) {
     defaultIndex: parsed.data.defaultIndex ?? state.streamConfig.indices[0] ?? 'NIFTY 50',
     referenceTimeUtc: new Date().toISOString(),
     maxStaleSeconds: 180,
-    recentInstructions: state.extractedInstructions.slice(0, 10),
+    recentInstructions: state.extractedInstructions.slice(0, 12),
   });
 
   state.transcriptEvents.unshift(evt);
   state.extractedInstructions.unshift(instruction);
+
+  let paperExecution = null;
+  if (parsed.data.autoPaperExecute) {
+    const idx = instruction.index ?? state.streamConfig.indices[0] ?? 'NIFTY 50';
+    const pineFiles = checkPineSourceFiles();
+    const activeBroker = state.brokers.find(
+      (b) => b.brokerId === state.activeExecutionBroker,
+    );
+    const execResult = processStreamInstructionForPaperTrading({
+      instruction,
+      streamState: state.streamState,
+      executionMode: state.streamConfig.executionMode,
+      strategyMode: state.streamConfig.strategyMode,
+      emergencyKillSwitch: state.emergencyKillSwitch,
+      optionChain: getDemoOptionChain(idx),
+      candles: generateDemoCandles(idx, '5m', 140),
+      riskSettings: state.riskSettings,
+      brokerFundsInr: activeBroker?.availableFundsInr,
+      openPositions: state.paperPositions,
+      pendingOrders: state.paperOrders,
+      seenInstructionKeys: state.seenStreamInstructionKeys,
+      ...pineFiles,
+    });
+
+    state.paperPositions = execResult.updatedPositions;
+    state.paperOrders = execResult.updatedOrders;
+    if (execResult.newJournalEntries.length > 0) {
+      state.journal.unshift(...execResult.newJournalEntries);
+    }
+
+    const logItem = {
+      id: `sexec-${Date.now()}`,
+      timestampUtc: new Date().toISOString(),
+      instructionId: instruction.instructionId,
+      outcome: execResult.outcome,
+      executed: execResult.executed,
+      reason: execResult.reason,
+      crossCheckSummary: execResult.crossCheckSummary,
+    };
+    state.streamExecutions.unshift(logItem);
+    paperExecution = logItem;
+  }
+
   appendAuditLog(
     'STREAM_EXTRACT',
-    `Extracted [${instruction.action} / ${instruction.validationStatus}] from transcript`,
+    `Extracted [${instruction.action} / ${instruction.validationStatus}]${paperExecution ? ` -> ${paperExecution.outcome}` : ''}`,
     auth.user.email,
   );
 
   return NextResponse.json({
     event: evt,
     instruction,
+    paperExecution,
+    streamState: state.streamState,
   });
 }

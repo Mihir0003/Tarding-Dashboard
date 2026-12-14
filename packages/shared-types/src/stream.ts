@@ -58,6 +58,7 @@ export const InstructionValidationStatusSchema = z.enum([
   'AMBIGUOUS',
   'CONTRADICTORY',
   'STALE',
+  'DUPLICATE',
   'REJECTED_NEGATION',
   'NON_EXECUTABLE_COMMENTARY',
 ]);
@@ -80,6 +81,8 @@ export const ExtractedInstructionSchema = z.object({
   targets: z.array(z.number()),
   holdingDurationExplicit: z.string().nullable(),
   invalidationCondition: z.string().nullable(),
+  isCorrection: z.boolean().default(false),
+  contextInherited: z.boolean().default(false),
   validationStatus: InstructionValidationStatusSchema,
   rejectionReasons: z.array(z.string()),
   evidenceExcerpt: z.string(),
