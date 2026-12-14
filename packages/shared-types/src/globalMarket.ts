@@ -64,6 +64,8 @@ export const GlobalInstrumentSchema = z.object({
   providerSymbols: z.record(z.string(), z.string()),
 });
 
+export type ChangeMethodology = 'ROLLING_24H' | 'DAILY_CANDLE_UTC' | 'PREV_SESSION_CLOSE';
+
 export interface GlobalInstrument {
   id: string;
   symbol: string;
@@ -72,6 +74,10 @@ export interface GlobalInstrument {
   assetClass: AssetClass;
   exchange: string;
   currency: CurrencyCode;
+  baseCurrency?: string;
+  quoteCurrency?: string;
+  pricePrecision?: number;
+  tradingViewSymbol?: string;
   contractType: 'INDEX' | 'EQUITY' | 'ETF' | 'SPOT_FX' | 'SPOT_CFD' | 'FUTURES' | 'CRYPTO_PAIR' | 'FNO';
   supportsOptions: boolean;
   supportsBrokerExecution: string[];
@@ -110,8 +116,12 @@ export interface GlobalQuote {
   high: number;
   low: number;
   prevClose: number;
+  dailyOpenUtc?: number | null;
   change: number;
   changePct: number;
+  changeMethodology?: ChangeMethodology;
+  priceType?: 'LAST_TRADE' | 'MIDPOINT' | 'DELAYED_QUOTE';
+  referenceTimestampUtc?: string | null;
   volume: number | null;
   timestampUtc: string;
   freshness: z.infer<typeof DataFreshnessStatusSchema>;

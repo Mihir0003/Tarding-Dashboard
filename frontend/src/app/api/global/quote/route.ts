@@ -47,13 +47,14 @@ export async function GET(req: NextRequest) {
   }
 
   const targetId = instrumentId ?? getServerState().selectedGlobalInstrumentId;
+  const preferredExchange = req.nextUrl.searchParams.get('exchange') ?? undefined;
   const instrument = getGlobalInstrumentById(targetId);
   if (!instrument) {
     return NextResponse.json({ error: `Unknown instrument: ${targetId}` }, { status: 404 });
   }
 
   const session = getMarketSessionSchedule(instrument.region);
-  const res = await fetchGlobalQuoteWithFallback(instrument);
+  const res = await fetchGlobalQuoteWithFallback(instrument, undefined, preferredExchange);
 
   if (!res.ok || !res.quote) {
     return NextResponse.json(

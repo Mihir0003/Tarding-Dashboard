@@ -55,10 +55,21 @@ export function createProvidersMap(fetchImpl: typeof fetch = fetch) {
 
 export function getProviderChainForInstrument(
   instrument: GlobalInstrument,
+  preferredExchange?: string,
 ): MarketDataProviderId[] {
+  const pref = preferredExchange?.toLowerCase();
   if (instrument.region === 'CRYPTO') {
+    if (pref === 'kraken' && instrument.providerSymbols.kraken) {
+      return ['kraken', 'coinbase', 'binance'];
+    }
+    if (pref === 'binance' && instrument.providerSymbols.binance) {
+      return ['binance', 'kraken'];
+    }
+    if (pref === 'coinbase' && instrument.providerSymbols.coinbase) {
+      return ['coinbase', 'kraken', 'twelvedata'];
+    }
     if (instrument.symbol.endsWith('USDT')) {
-      return ['binance', 'kraken', 'coinbase'];
+      return ['binance', 'kraken'];
     }
     return ['coinbase', 'kraken', 'twelvedata'];
   }
@@ -137,6 +148,7 @@ async function fetchIndianBrokerQuote(
 export async function fetchGlobalQuoteWithFallback(
   instrumentOrId: GlobalInstrument | string,
   fetchImpl?: typeof fetch,
+  preferredExchange?: string,
 ): Promise<ProviderQuoteResult> {
   const instrument =
     typeof instrumentOrId === 'string'
@@ -146,14 +158,15 @@ export async function fetchGlobalQuoteWithFallback(
     return { ok: false, statusCode: 'UNAVAILABLE', error: 'Unknown instrument identifier.' };
   }
 
-  const cacheKey = `quote:${instrument.id}`;
+  const exchKey = preferredExchange?.toUpperCase() || instrument.exchange;
+  const cacheKey = `quote:${exchKey}:${instrument.id}`;
   if (!fetchImpl) {
     const cached = getCached<ProviderQuoteResult>(cacheKey);
     if (cached) return cached;
   }
 
   const providers = createProvidersMap(fetchImpl);
-  const chain = getProviderChainForInstrument(instrument);
+  const chain = getProviderChainForInstrument(instrument, preferredExchange);
   const errors: string[] = [];
   let sawAuthRequired = false;
 
@@ -192,6 +205,7 @@ export async function fetchGlobalCandlesWithFallback(
   timeframe: Timeframe,
   count = 140,
   fetchImpl?: typeof fetch,
+  preferredExchange?: string,
 ): Promise<ProviderCandlesResult> {
   const instrument =
     typeof instrumentOrId === 'string'
@@ -209,16 +223,17 @@ export async function fetchGlobalCandlesWithFallback(
     };
   }
 
+  const exchKey = preferredExchange?.toUpperCase() || instrument.exchange;
   const isLongHistory = timeframe === '1d' || timeframe === '1w' || timeframe === '1M';
   const candleTtlMs = isLongHistory ? 30_000 : 4_000;
-  const cacheKey = `candles:${instrument.id}:${timeframe}:${count}`;
+  const cacheKey = `candles:${exchKey}:${instrument.id}:${timeframe}:${count}`;
   if (!fetchImpl) {
     const cached = getCached<ProviderCandlesResult>(cacheKey);
     if (cached) return cached;
   }
 
   const providers = createProvidersMap(fetchImpl);
-  const chain = getProviderChainForInstrument(instrument);
+  const chain = getProviderChainForInstrument(instrument, preferredExchange);
   const errors: string[] = [];
   let sawAuthRequired = false;
 

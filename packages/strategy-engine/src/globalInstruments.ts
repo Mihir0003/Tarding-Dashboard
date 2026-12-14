@@ -958,8 +958,58 @@ export const GLOBAL_INSTRUMENTS: GlobalInstrument[] = [
   },
 ];
 
+function enrichCanonicalInstrument(inst: GlobalInstrument): GlobalInstrument {
+  const tvExchange =
+    inst.exchange === 'NSE/BSE'
+      ? 'NSE'
+      : inst.exchange === 'NYSE/CBOE'
+        ? 'SP'
+        : inst.exchange === 'GLOBAL SPOT'
+          ? 'OANDA'
+          : inst.exchange === 'OTC FX'
+            ? 'FX'
+            : inst.exchange;
+  const tvSymbolCode =
+    inst.symbol === 'NIFTY 50'
+      ? 'NIFTY'
+      : inst.symbol === 'BANK NIFTY'
+        ? 'BANKNIFTY'
+        : inst.symbol.replace(/\s+/g, '');
+  const precision =
+    inst.tickSize >= 1 ? 0 : inst.tickSize >= 0.01 ? 2 : inst.tickSize >= 0.001 ? 3 : 4;
+
+  const base =
+    inst.region === 'CRYPTO'
+      ? inst.symbol.replace(/(USDT|USD)$/, '')
+      : inst.region === 'FOREX' && inst.symbol.length === 6
+        ? inst.symbol.slice(0, 3)
+        : inst.symbol;
+
+  return {
+    ...inst,
+    baseCurrency: inst.baseCurrency ?? base,
+    quoteCurrency: inst.quoteCurrency ?? inst.currency,
+    pricePrecision: inst.pricePrecision ?? precision,
+    tradingViewSymbol: inst.tradingViewSymbol ?? `${tvExchange}:${tvSymbolCode}`,
+  };
+}
+
 export function getGlobalInstrumentById(id: string): GlobalInstrument | undefined {
-  return GLOBAL_INSTRUMENTS.find((item) => item.id === id || item.symbol.toUpperCase() === id.toUpperCase());
+  const found = GLOBAL_INSTRUMENTS.find(
+    (item) => item.id === id || item.symbol.toUpperCase() === id.toUpperCase(),
+  );
+  return found ? enrichCanonicalInstrument(found) : undefined;
+}
+
+export function getTradingViewEquivalent(
+  inst: GlobalInstrument,
+  exchangeOverride?: string,
+): string {
+  const exch = exchangeOverride || inst.exchange;
+  if (inst.region === 'CRYPTO') {
+    return `${exch}:${inst.symbol}`;
+  }
+  return inst.tradingViewSymbol ?? `${exch}:${inst.symbol.replace(/\s+/g, '')}`;
 }
 
 export function searchGlobalInstruments(
@@ -976,5 +1026,5 @@ export function searchGlobalInstruments(
       inst.exchange.toLowerCase().includes(q) ||
       inst.assetClass.toLowerCase().includes(q)
     );
-  });
+  }).map(enrichCanonicalInstrument);
 }

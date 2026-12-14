@@ -5,6 +5,7 @@ import Link from 'next/link';
 import {
   BrokerAccountSummary,
   Candle,
+  ChangeMethodology,
   ChartDrawing,
   DataFreshnessStatus,
   GlobalInstrument,
@@ -14,6 +15,10 @@ import {
   MarketSessionSchedule,
   Timeframe,
 } from '@liquidity-intelligence/shared-types';
+import {
+  getGlobalInstrumentById,
+  getTradingViewEquivalent,
+} from '@liquidity-intelligence/strategy-engine';
 import {
   CandlestickChart,
   IndicatorSeriesProps,
@@ -27,7 +32,9 @@ import {
 } from '@/components/StatusBadges';
 import {
   applyTickToCandle,
+  computeChangeMetrics,
   FeedStreamState,
+  formatLatencyMs,
   getMarketDataManager,
   isFeedStale,
   StreamTelemetry,
@@ -69,6 +76,14 @@ interface WatchlistQuoteRow {
   error: string | null;
 }
 
+interface DailyReferenceInfo {
+  dailyOpenPrice: number;
+  dailyHighPrice: number;
+  dailyLowPrice: number;
+  dailyOpenTimestampUtc: string;
+  prevDailyClose: number | null;
+}
+
 export default function DashboardPage() {
   const [region, setRegion] = useState<MarketRegion>('AUTO');
   const [autoSwitch, setAutoSwitch] = useState(true);
@@ -76,11 +91,24 @@ export default function DashboardPage() {
   const [searchQuery, setSearchQuery] = useState('');
   const [instruments, setInstruments] = useState<GlobalInstrument[]>([]);
   const [selectedInstrumentId, setSelectedInstrumentId] = useState<string>('CRYPTO:BTCUSD');
+  const [selectedExchangeOverride, setSelectedExchangeOverride] = useState<string>('');
+  const [changeBasis, setChangeBasis] = useState<ChangeMethodology>('ROLLING_24H');
   const [timeframe, setTimeframe] = useState<Timeframe>('15m');
 
-  const [instrumentMeta, setInstrumentMeta] = useState<GlobalInstrument | null>(null);
+  // Synchronous canonical instrument identity: never leaks previous symbol/name during transition
+  const canonicalInstrument = useMemo(
+    () => getGlobalInstrumentById(selectedInstrumentId) ?? null,
+    [selectedInstrumentId],
+  );
+  const activeExchange =
+    selectedExchangeOverride || canonicalInstrument?.exchange || '';
+  const tradingViewSymbol = canonicalInstrument
+    ? getTradingViewEquivalent(canonicalInstrument, activeExchange)
+    : '';
+
   const [session, setSession] = useState<MarketSessionSchedule | null>(null);
   const [quote, setQuote] = useState<GlobalQuote | null>(null);
+  const [dailyRef, setDailyRef] = useState<DailyReferenceInfo | null>(null);
   const [priceFlash, setPriceFlash] = useState<'UP' | 'DOWN' | 'NONE'>('NONE');
   const [quoteFreshness, setQuoteFreshness] = useState<DataFreshnessStatus>('CONNECTING');
   const [quoteError, setQuoteError] = useState<string | null>(null);
@@ -106,10 +134,13 @@ export default function DashboardPage() {
     lastEventEpochMs: null,
     lastSuccessFetchUtc: null,
     processingLatencyMs: null,
+    medianProcessingLatencyMs: null,
     p95ProcessingLatencyMs: null,
+    connectionLatencyMs: null,
     exchangeAgeMs: null,
     eventsPerSecond: 0,
     reconnectAttempts: 0,
+    fallbackActive: false,
     isStale: false,
     error: null,
   });
@@ -132,13 +163,33 @@ export default function DashboardPage() {
     blocksFvg: true,
   });
 
-  const activeSelectionRef = useRef({ instrumentId: selectedInstrumentId, timeframe });
-  activeSelectionRef.current = { instrumentId: selectedInstrumentId, timeframe };
+  const activeSelectionRef = useRef({
+    instrumentId: selectedInstrumentId,
+    exchange: activeExchange,
+    timeframe,
+  });
+  activeSelectionRef.current = {
+    instrumentId: selectedInstrumentId,
+    exchange: activeExchange,
+    timeframe,
+  };
   const prevPriceRef = useRef<number | null>(null);
   const reqSeqRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
+  const hasAutoSelectedOnceRef = useRef(false);
+  const lastFallbackFlagRef = useRef(false);
 
-  // Load instrument catalog & auto-market selection
+  // Supported exchanges dropdown options per instrument
+  const availableExchanges = useMemo(() => {
+    if (!canonicalInstrument) return [];
+    const list = new Set<string>([canonicalInstrument.exchange]);
+    if (canonicalInstrument.providerSymbols.coinbase) list.add('COINBASE');
+    if (canonicalInstrument.providerSymbols.kraken) list.add('KRAKEN');
+    if (canonicalInstrument.providerSymbols.binance) list.add('BINANCE');
+    return Array.from(list);
+  }, [canonicalInstrument]);
+
+  // Load instrument catalog & run AUTO selection only on initial mount or explicit AUTO click
   useEffect(() => {
     fetch(`/api/global/instruments?region=${region}&q=${encodeURIComponent(searchQuery)}`, {
       cache: 'no-store',
@@ -149,8 +200,15 @@ export default function DashboardPage() {
         setInstruments(d.instruments ?? []);
         if (d.autoSelection) {
           setAutoReason(d.autoSelection.reason);
-          if (region === 'AUTO' && autoSwitch && d.autoSelection.selectedInstrumentId) {
+          if (
+            region === 'AUTO' &&
+            autoSwitch &&
+            !hasAutoSelectedOnceRef.current &&
+            d.autoSelection.selectedInstrumentId
+          ) {
+            hasAutoSelectedOnceRef.current = true;
             setSelectedInstrumentId(d.autoSelection.selectedInstrumentId);
+            setSelectedExchangeOverride('');
           }
         }
       })
@@ -166,12 +224,15 @@ export default function DashboardPage() {
           body: JSON.stringify({
             instrumentId: instId,
             timeframe: tf,
-            higherTimeframe: tf === '1h' || tf === '2h' || tf === '4h' || tf === '1d' ? '1d' : '1h',
+            higherTimeframe:
+              tf === '1h' || tf === '2h' || tf === '4h' || tf === '1d' ? '1d' : '1h',
           }),
         });
         if (aRes.ok && activeSelectionRef.current.instrumentId === instId) {
           const aJson = await aRes.json();
-          setAnalysis(aJson.analysis ?? null);
+          if (aJson.analysis?.instrumentId === instId) {
+            setAnalysis(aJson.analysis);
+          }
         }
       } catch {
         // Non-fatal strategy refresh skip
@@ -181,9 +242,10 @@ export default function DashboardPage() {
   );
 
   const loadMarketView = useCallback(
-    async (silentRefresh = false) => {
+    async (silentRefresh = false, exchangeParam?: string) => {
       const targetId = selectedInstrumentId;
       const targetTf = timeframe;
+      const targetExch = exchangeParam ?? selectedExchangeOverride;
       const mySeq = ++reqSeqRef.current;
 
       abortRef.current?.abort();
@@ -191,15 +253,17 @@ export default function DashboardPage() {
       abortRef.current = ctrl;
 
       if (!silentRefresh) setLoading(true);
-      const tStart = Date.now();
+      const tStart = performance.now();
+      const exchQuery = targetExch ? `&exchange=${encodeURIComponent(targetExch)}` : '';
+
       try {
         const [qRes, cRes, aRes, wRes, bRes] = await Promise.all([
-          fetch(`/api/global/quote?instrumentId=${encodeURIComponent(targetId)}`, {
+          fetch(`/api/global/quote?instrumentId=${encodeURIComponent(targetId)}${exchQuery}`, {
             cache: 'no-store',
             signal: ctrl.signal,
           }),
           fetch(
-            `/api/global/candles?instrumentId=${encodeURIComponent(targetId)}&timeframe=${targetTf}`,
+            `/api/global/candles?instrumentId=${encodeURIComponent(targetId)}&timeframe=${targetTf}${exchQuery}`,
             { cache: 'no-store', signal: ctrl.signal },
           ),
           fetch('/api/global/analyse', {
@@ -222,13 +286,19 @@ export default function DashboardPage() {
           fetch('/api/brokers/status', { cache: 'no-store', signal: ctrl.signal }),
         ]);
 
-        if (mySeq !== reqSeqRef.current) return;
+        // Race protection: drop responses if user switched instruments in the meantime
+        if (
+          mySeq !== reqSeqRef.current ||
+          activeSelectionRef.current.instrumentId !== targetId ||
+          activeSelectionRef.current.timeframe !== targetTf
+        ) {
+          return;
+        }
 
         const qJson = await qRes.json().catch(() => null);
-        if (qJson) {
-          setInstrumentMeta(qJson.instrument ?? null);
+        if (qJson && qJson.instrument?.id === targetId) {
           setSession(qJson.session ?? null);
-          if (qJson.quote) {
+          if (qJson.quote && qJson.quote.instrumentId === targetId) {
             if (prevPriceRef.current !== null && qJson.quote.ltp !== prevPriceRef.current) {
               setPriceFlash(qJson.quote.ltp > prevPriceRef.current ? 'UP' : 'DOWN');
             }
@@ -252,38 +322,47 @@ export default function DashboardPage() {
                 lastEventUtc: qJson.quote.timestampUtc,
                 lastEventEpochMs: Date.parse(qJson.quote.timestampUtc) || Date.now(),
                 lastSuccessFetchUtc: new Date().toISOString(),
-                processingLatencyMs: Date.now() - tStart,
+                processingLatencyMs: Number((performance.now() - tStart).toFixed(2)),
                 isStale: false,
                 error: null,
               }));
             }
           } else {
-            setQuote(null);
-            const fState: FeedStreamState =
-              qRes.status === 429
-                ? 'RATE_LIMITED'
-                : qJson.status === 'AUTHENTICATION_REQUIRED'
-                  ? 'AUTHENTICATION_REQUIRED'
-                  : 'DATA_UNAVAILABLE';
-            setQuoteFreshness(
-              qJson.freshness ??
-                (fState === 'AUTHENTICATION_REQUIRED' ? 'AUTHENTICATION_REQUIRED' : 'DATA_UNAVAILABLE'),
-            );
-            setQuoteError(qJson.error ?? 'DATA_UNAVAILABLE');
-            setTelemetry((prev) => ({
-              ...prev,
-              connectionState: fState,
-              provider: qJson.instrument?.exchange ?? 'Unconfigured',
-              transport: 'NONE',
-              isStale: false,
-              error: qJson.error ?? 'Provider unavailable',
-            }));
+            // Only overwrite quote with error state if WS isn't already streaming this instrument
+            const manager = getMarketDataManager();
+            const wsTick = manager.getLatestTick(targetId);
+            if (!wsTick || manager.telemetry.connectionState !== 'LIVE_STREAMING') {
+              setQuote(null);
+              const fState: FeedStreamState =
+                qRes.status === 429
+                  ? 'RATE_LIMITED'
+                  : qJson.status === 'AUTHENTICATION_REQUIRED'
+                    ? 'AUTHENTICATION_REQUIRED'
+                    : 'DATA_UNAVAILABLE';
+              setQuoteFreshness(
+                qJson.freshness ??
+                  (fState === 'AUTHENTICATION_REQUIRED'
+                    ? 'AUTHENTICATION_REQUIRED'
+                    : 'DATA_UNAVAILABLE'),
+              );
+              setQuoteError(qJson.error ?? 'DATA_UNAVAILABLE');
+              setTelemetry((prev) => ({
+                ...prev,
+                connectionState: fState,
+                provider: qJson.instrument?.exchange ?? 'Unconfigured',
+                exchange: qJson.instrument?.exchange ?? '—',
+                transport: 'NONE',
+                isStale: false,
+                error: qJson.error ?? 'Provider unavailable',
+              }));
+            }
           }
         }
 
         const cJson = await cRes.json().catch(() => null);
-        if (cJson) {
+        if (cJson && cJson.instrument?.id === targetId) {
           setCandles(Array.isArray(cJson.candles) ? cJson.candles : []);
+          setDailyRef(cJson.dailyReference ?? null);
           setIndicators(cJson.indicators ?? undefined);
           setDrawings(cJson.drawings ?? []);
           setCandleProvider(cJson.provider ?? 'None');
@@ -292,7 +371,9 @@ export default function DashboardPage() {
 
         if (aRes.ok) {
           const aJson = await aRes.json();
-          setAnalysis(aJson.analysis ?? null);
+          if (aJson.analysis?.instrumentId === targetId) {
+            setAnalysis(aJson.analysis);
+          }
         }
         if (wRes.ok) {
           const wJson = await wRes.json();
@@ -308,32 +389,54 @@ export default function DashboardPage() {
         if (mySeq === reqSeqRef.current) setLoading(false);
       }
     },
-    [selectedInstrumentId, timeframe],
+    [selectedInstrumentId, selectedExchangeOverride, timeframe],
   );
 
-  // Initial load & cancel on instrument/TF switch
+  // Synchronous state reset on instrument, exchange, or timeframe switch before fetching new data
   useEffect(() => {
+    abortRef.current?.abort();
     prevPriceRef.current = null;
+    lastFallbackFlagRef.current = false;
     setPriceFlash('NONE');
-    loadMarketView(false);
+    setQuote(null);
+    setDailyRef(null);
+    setCandles([]);
+    setIndicators(undefined);
+    setAnalysis(null);
+    setQuoteError(null);
+    setCandleError(null);
+    setQuoteFreshness('CONNECTING');
+    setCandleProvider('Connecting...');
+    setTelemetry((prev) => ({
+      ...prev,
+      connectionState: 'CONNECTING',
+      exchange: canonicalInstrument?.exchange ?? '—',
+      provider: 'Connecting...',
+      lastEventUtc: null,
+      lastEventEpochMs: null,
+      isStale: false,
+      fallbackActive: false,
+      error: null,
+    }));
+
+    void loadMarketView(false);
     return () => {
       abortRef.current?.abort();
     };
-  }, [loadMarketView]);
+  }, [selectedInstrumentId, selectedExchangeOverride, timeframe, canonicalInstrument, loadMarketView]);
 
-  // Genuine WebSocket Subscription + Incremental Chart, Watchlist & Strategy Updates
+  // Genuine WebSocket Subscription + Canonical Identity Verification + Incremental Updates
   useEffect(() => {
     const manager = getMarketDataManager();
-    manager.ensureConnected(selectedInstrumentId);
+    manager.ensureConnected(selectedInstrumentId, selectedExchangeOverride || undefined);
 
     const unsubscribe = manager.subscribe((tick, wsTelemetry) => {
-      // Update watchlist rows instantaneously for any incoming WS symbol
+      // 1. Update watchlist rows instantaneously (strictly matched by instrumentId)
       setWatchlistRows((prev) =>
         prev.map((row) => {
           if (row.instrument.id !== tick.instrumentId) return row;
-          const openRef = row.quote?.open ?? tick.open ?? tick.price;
-          const chg = Number((tick.price - openRef).toFixed(4));
-          const chgPct = openRef > 0 ? Number(((chg / openRef) * 100).toFixed(2)) : 0;
+          const openRef = tick.open ?? row.quote?.open ?? tick.price;
+          const metrics = computeChangeMetrics(tick.price, openRef, row.instrument.pricePrecision ?? 2);
           return {
             ...row,
             ok: true,
@@ -349,11 +452,11 @@ export default function DashboardPage() {
               currency: row.instrument.currency,
               ltp: tick.price,
               open: openRef,
-              high: Math.max(row.quote?.high ?? tick.price, tick.high ?? tick.price),
-              low: Math.min(row.quote?.low ?? tick.price, tick.low ?? tick.price),
+              high: tick.high ?? Math.max(row.quote?.high ?? tick.price, tick.price),
+              low: tick.low ?? Math.min(row.quote?.low ?? tick.price, tick.price),
               prevClose: openRef,
-              change: chg,
-              changePct: chgPct,
+              change: metrics?.absoluteChange ?? 0,
+              changePct: metrics?.percentChange ?? 0,
               volume: tick.volume24h ?? row.quote?.volume ?? null,
               timestampUtc: tick.eventTimestampUtc,
               freshness: 'LIVE',
@@ -365,9 +468,19 @@ export default function DashboardPage() {
         }),
       );
 
-      // Ignore ticks for other instruments on main chart/quote
+      // 2. Strict identity check before mutating active chart/quote state
       const current = activeSelectionRef.current;
       if (tick.instrumentId !== current.instrumentId) return;
+      if (selectedExchangeOverride && tick.exchange !== selectedExchangeOverride) return;
+
+      const canonical = getGlobalInstrumentById(tick.instrumentId);
+      if (!canonical) return;
+
+      // Reload exchange-specific historical candles cleanly if WS failed over (e.g. Coinbase -> Kraken)
+      if (wsTelemetry.fallbackActive && !lastFallbackFlagRef.current) {
+        lastFallbackFlagRef.current = true;
+        void loadMarketView(true, tick.exchange);
+      }
 
       setTelemetry(wsTelemetry);
       setQuoteFreshness('LIVE');
@@ -381,25 +494,27 @@ export default function DashboardPage() {
       prevPriceRef.current = tick.price;
 
       setQuote((prev) => {
-        const openRef = tick.open ?? prev?.open ?? tick.price;
-        const chg = Number((tick.price - openRef).toFixed(4));
-        const chgPct = openRef > 0 ? Number(((chg / openRef) * 100).toFixed(2)) : 0;
+        const sameInstPrev = prev && prev.instrumentId === canonical.id ? prev : null;
+        const openRef = tick.open ?? sameInstPrev?.open ?? tick.price;
+        const metrics = computeChangeMetrics(tick.price, openRef, canonical.pricePrecision ?? 2);
         return {
-          instrumentId: tick.instrumentId,
-          symbol: tick.symbol,
-          name: prev?.name ?? tick.symbol,
+          instrumentId: canonical.id,
+          symbol: canonical.symbol,
+          name: canonical.name,
           provider: tick.provider,
           exchange: tick.exchange,
-          assetClass: prev?.assetClass ?? 'CRYPTO',
-          currency: prev?.currency ?? (tick.symbol.endsWith('USDT') ? 'USDT' : 'USD'),
+          assetClass: canonical.assetClass,
+          currency: canonical.currency,
           ltp: tick.price,
           open: openRef,
-          high: tick.high ?? Math.max(prev?.high ?? tick.price, tick.price),
-          low: tick.low ?? Math.min(prev?.low ?? tick.price, tick.price),
+          high: tick.high ?? sameInstPrev?.high ?? tick.price,
+          low: tick.low ?? sameInstPrev?.low ?? tick.price,
           prevClose: openRef,
-          change: chg,
-          changePct: chgPct,
-          volume: tick.volume24h ?? prev?.volume ?? null,
+          change: metrics?.absoluteChange ?? 0,
+          changePct: metrics?.percentChange ?? 0,
+          changeMethodology: 'ROLLING_24H',
+          priceType: 'LAST_TRADE',
+          volume: tick.volume24h ?? sameInstPrev?.volume ?? null,
           timestampUtc: tick.eventTimestampUtc,
           freshness: 'LIVE',
           isDelayed: false,
@@ -422,7 +537,6 @@ export default function DashboardPage() {
         return res.candles;
       });
 
-      // Re-evaluate closed-bar indicators & strategy only on bar boundary rollover
       if (didRollOver) {
         void refreshAnalysisOnly(current.instrumentId, current.timeframe);
       }
@@ -431,9 +545,9 @@ export default function DashboardPage() {
     return () => {
       unsubscribe();
     };
-  }, [selectedInstrumentId, refreshAnalysisOnly]);
+  }, [selectedInstrumentId, selectedExchangeOverride, refreshAnalysisOnly, loadMarketView]);
 
-  // Automatic REST fallback polling for REST-only instruments & watchlist, plus stale guard
+  // Automatic REST fallback polling + open-session stale watchdog
   useEffect(() => {
     const isWsSupported = supportsBrowserWebSocket(selectedInstrumentId);
     const pollIntervalMs = isWsSupported ? 20_000 : 8_000;
@@ -470,6 +584,37 @@ export default function DashboardPage() {
     };
   }, [selectedInstrumentId, session?.isOpen, loadMarketView]);
 
+  // Displayed Change Metrics honoring explicit selected Reference Methodology (24H vs Daily UTC vs Session)
+  const displayedChange = useMemo(() => {
+    if (!quote || !canonicalInstrument) return null;
+    const prec = canonicalInstrument.pricePrecision ?? 2;
+    if (changeBasis === 'DAILY_CANDLE_UTC' && dailyRef?.dailyOpenPrice) {
+      const m = computeChangeMetrics(quote.ltp, dailyRef.dailyOpenPrice, prec);
+      if (m) {
+        return {
+          ...m,
+          referencePrice: dailyRef.dailyOpenPrice,
+          referenceLabel: 'Daily Open (00:00 UTC)',
+          referenceTimestampUtc: dailyRef.dailyOpenTimestampUtc,
+          periodHigh: dailyRef.dailyHighPrice,
+          periodLow: dailyRef.dailyLowPrice,
+          periodLabel: 'Daily Candle H / L',
+        };
+      }
+    }
+    return {
+      absoluteChange: quote.change,
+      percentChange: quote.changePct,
+      referencePrice: quote.open,
+      referenceLabel:
+        canonicalInstrument.region === 'CRYPTO' ? 'Rolling 24H Open' : 'Session / Prev Close',
+      referenceTimestampUtc: quote.referenceTimestampUtc ?? quote.timestampUtc,
+      periodHigh: quote.high,
+      periodLow: quote.low,
+      periodLabel: canonicalInstrument.region === 'CRYPTO' ? '24H H / L' : 'Session H / L',
+    };
+  }, [quote, canonicalInstrument, changeBasis, dailyRef]);
+
   const filteredWatchlist = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return watchlistRows;
@@ -481,12 +626,12 @@ export default function DashboardPage() {
   }, [watchlistRows, searchQuery]);
 
   const handleSelectInstrument = (id: string, targetRegion?: MarketRegion) => {
+    hasAutoSelectedOnceRef.current = true;
+    setAutoSwitch(false);
     if (targetRegion && targetRegion !== 'AUTO') {
-      setAutoSwitch(false);
       setRegion(targetRegion);
-    } else {
-      setAutoSwitch(false);
     }
+    setSelectedExchangeOverride('');
     setSelectedInstrumentId(id);
   };
 
@@ -544,7 +689,7 @@ export default function DashboardPage() {
 
   return (
     <div className="space-y-4">
-      {/* Global Market Switcher & Search Header */}
+      {/* Global Market Switcher & Canonical Instrument / Exchange Bar */}
       <div className="terminal-panel rounded-xl p-3 space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5">
@@ -554,8 +699,12 @@ export default function DashboardPage() {
                 type="button"
                 onClick={() => {
                   setRegion(r);
-                  if (r === 'AUTO') setAutoSwitch(true);
-                  else setAutoSwitch(false);
+                  if (r === 'AUTO') {
+                    hasAutoSelectedOnceRef.current = false;
+                    setAutoSwitch(true);
+                  } else {
+                    setAutoSwitch(false);
+                  }
                 }}
                 className={`rounded-lg border px-2.5 py-1 text-xs font-semibold ${
                   region === r
@@ -573,8 +722,8 @@ export default function DashboardPage() {
               type="search"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search global symbols (BTC, NIFTY, AAPL, EURUSD, XAUUSD)..."
-              className="w-60 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel-elevated)] px-2.5 py-1.5 text-xs"
+              placeholder="Search symbols (ETHUSD, BTCUSD, NIFTY, AAPL, EURUSD)..."
+              className="w-56 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel-elevated)] px-2.5 py-1.5 text-xs"
             />
             <select
               aria-label="Global Instrument Selector"
@@ -588,6 +737,22 @@ export default function DashboardPage() {
                 </option>
               ))}
             </select>
+
+            {availableExchanges.length > 1 && (
+              <select
+                aria-label="Exchange Selector"
+                value={activeExchange}
+                onChange={(e) => setSelectedExchangeOverride(e.target.value)}
+                className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel-elevated)] px-2 py-1.5 text-xs"
+              >
+                {availableExchanges.map((ex) => (
+                  <option key={ex} value={ex}>
+                    {ex}
+                  </option>
+                ))}
+              </select>
+            )}
+
             <button
               type="button"
               onClick={() => {
@@ -609,51 +774,112 @@ export default function DashboardPage() {
         )}
       </div>
 
-      {/* Real-Time Feed Status & Latency Panel */}
+      {/* Synchronized Instrument Quote + Reference Methodology + TradingView Parity Panel */}
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-4">
         <Panel
           className="lg:col-span-2"
           title={
-            instrumentMeta
-              ? `${instrumentMeta.symbol} — ${instrumentMeta.name}`
+            canonicalInstrument
+              ? `${canonicalInstrument.symbol} — ${canonicalInstrument.name}`
               : selectedInstrumentId
           }
           subtitle={
-            instrumentMeta
-              ? `${instrumentMeta.exchange} · ${instrumentMeta.assetClass} · ${instrumentMeta.currency}`
-              : 'Loading metadata'
+            canonicalInstrument
+              ? `${activeExchange} · ${canonicalInstrument.assetClass} · ${canonicalInstrument.currency} · TV: ${tradingViewSymbol}`
+              : 'Loading canonical metadata'
           }
-          right={<FreshnessBadge freshness={quoteFreshness} />}
-        >
-          {quote ? (
-            <div className="flex flex-wrap items-baseline justify-between gap-4">
-              <div>
-                <div
-                  className={`font-mono text-2xl font-bold tabular-nums transition-colors duration-300 ${
-                    priceFlash === 'UP'
-                      ? 'text-emerald-400'
-                      : priceFlash === 'DOWN'
-                        ? 'text-red-400'
-                        : 'text-[var(--text-primary)]'
-                  }`}
+          right={
+            <div className="flex items-center gap-2">
+              {tradingViewSymbol && (
+                <a
+                  href={`https://www.tradingview.com/chart/?symbol=${encodeURIComponent(tradingViewSymbol)}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="rounded border border-[var(--border-subtle)] px-2 py-0.5 text-[10px] text-cyan-300 hover:border-cyan-500/40"
                 >
-                  {quote.ltp.toLocaleString('en-US', { maximumFractionDigits: 4 })}{' '}
-                  <span className="text-sm font-normal text-[var(--text-secondary)]">
-                    {quote.currency}
-                  </span>
+                  TradingView ↗
+                </a>
+              )}
+              <FreshnessBadge freshness={quoteFreshness} />
+            </div>
+          }
+        >
+          {quote && displayedChange && canonicalInstrument ? (
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-baseline justify-between gap-4">
+                <div>
+                  <div
+                    className={`font-mono text-2xl font-bold tabular-nums transition-colors duration-300 ${
+                      priceFlash === 'UP'
+                        ? 'text-emerald-400'
+                        : priceFlash === 'DOWN'
+                          ? 'text-red-400'
+                          : 'text-[var(--text-primary)]'
+                    }`}
+                  >
+                    {quote.ltp.toLocaleString('en-US', {
+                      minimumFractionDigits: canonicalInstrument.pricePrecision ?? 2,
+                      maximumFractionDigits: canonicalInstrument.pricePrecision ?? 4,
+                    })}{' '}
+                    <span className="text-sm font-normal text-[var(--text-secondary)]">
+                      {quote.currency}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-[var(--text-secondary)]">
+                    Source: {quote.provider} ({quote.priceType ?? 'LAST_TRADE'}) · Event:{' '}
+                    {quote.timestampUtc.slice(11, 23)} UTC
+                  </p>
                 </div>
-                <p className="text-[11px] text-[var(--text-secondary)]">
-                  Source: {quote.provider} ({quote.isDelayed ? 'Delayed' : 'Live'}) · Event:{' '}
-                  {quote.timestampUtc.slice(11, 23)} UTC
-                </p>
+                <div className="text-right font-mono text-xs tabular-nums">
+                  <div
+                    className={
+                      displayedChange.absoluteChange >= 0
+                        ? 'font-bold text-emerald-400'
+                        : 'font-bold text-red-400'
+                    }
+                  >
+                    {displayedChange.absoluteChange >= 0 ? '+' : ''}
+                    {displayedChange.absoluteChange} ({displayedChange.percentChange}%)
+                  </div>
+                  <div className="text-[var(--text-secondary)]">
+                    {displayedChange.periodLabel}: {displayedChange.periodHigh} /{' '}
+                    {displayedChange.periodLow}
+                  </div>
+                </div>
               </div>
-              <div className="text-right font-mono text-xs tabular-nums">
-                <div className={quote.change >= 0 ? 'font-bold text-emerald-400' : 'font-bold text-red-400'}>
-                  {quote.change >= 0 ? '+' : ''}
-                  {quote.change} ({quote.changePct}%)
-                </div>
-                <div className="text-[var(--text-secondary)]">
-                  H {quote.high} / L {quote.low}
+
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-1.5 text-[10px] text-[var(--text-secondary)]">
+                <span>
+                  Basis: <strong>{displayedChange.referenceLabel}</strong> (Ref:{' '}
+                  <span className="font-mono">{displayedChange.referencePrice}</span>)
+                </span>
+                <div className="flex gap-1">
+                  {canonicalInstrument.region === 'CRYPTO' && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setChangeBasis('ROLLING_24H')}
+                        className={`rounded border px-1.5 py-0.5 ${
+                          changeBasis === 'ROLLING_24H'
+                            ? 'border-cyan-500/40 bg-cyan-500/15 text-cyan-300'
+                            : 'border-[var(--border-subtle)]'
+                        }`}
+                      >
+                        24H Change
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setChangeBasis('DAILY_CANDLE_UTC')}
+                        className={`rounded border px-1.5 py-0.5 ${
+                          changeBasis === 'DAILY_CANDLE_UTC'
+                            ? 'border-cyan-500/40 bg-cyan-500/15 text-cyan-300'
+                            : 'border-[var(--border-subtle)]'
+                        }`}
+                      >
+                        Daily (UTC)
+                      </button>
+                    </>
+                  )}
                 </div>
               </div>
             </div>
@@ -661,7 +887,8 @@ export default function DashboardPage() {
             <div className="space-y-1 text-xs">
               <div className="font-bold text-amber-400">{quoteFreshness}</div>
               <p className="text-[var(--text-secondary)]">
-                {quoteError ?? 'No authorized provider connected for this instrument.'}
+                {quoteError ??
+                  `Connecting to authorized ${activeExchange} feed for ${canonicalInstrument?.symbol ?? selectedInstrumentId}...`}
               </p>
             </div>
           )}
@@ -689,25 +916,26 @@ export default function DashboardPage() {
               </strong>
             </div>
             <div className="flex items-center justify-between">
-              <span>Proc / P95 Latency</span>
+              <span>Proc / P50 / P95</span>
               <span className="font-mono">
-                {telemetry.processingLatencyMs !== null ? `${telemetry.processingLatencyMs}ms` : '—'}
-                {telemetry.p95ProcessingLatencyMs !== null
-                  ? ` / ${telemetry.p95ProcessingLatencyMs}ms`
-                  : ''}
+                {formatLatencyMs(telemetry.processingLatencyMs)} /{' '}
+                {formatLatencyMs(telemetry.medianProcessingLatencyMs)} /{' '}
+                {formatLatencyMs(telemetry.p95ProcessingLatencyMs)}
               </span>
             </div>
             <div className="flex items-center justify-between">
               <span>Rate / Event Age</span>
               <span className="font-mono">
-                {telemetry.eventsPerSecond}/s ·{' '}
-                {telemetry.exchangeAgeMs !== null ? `${telemetry.exchangeAgeMs}ms` : '—'}
+                {telemetry.eventsPerSecond}/s · {formatLatencyMs(telemetry.exchangeAgeMs)}
               </span>
             </div>
             {session && (
               <p className="text-[10px] text-[var(--text-secondary)]">
                 Session: {session.phase} · {session.nextChangeLabel}
               </p>
+            )}
+            {telemetry.fallbackActive && (
+              <p className="text-[10px] text-amber-300">{telemetry.error}</p>
             )}
           </div>
         </Panel>
@@ -724,14 +952,22 @@ export default function DashboardPage() {
               brokers.map((b) => (
                 <div key={b.brokerId} className="flex items-center justify-between">
                   <span>{b.displayName}</span>
-                  <span className={b.status === 'CONNECTED' ? 'text-emerald-400 font-bold' : 'text-amber-400 font-bold'}>
-                    {b.status === 'CONNECTED' ? `₹${b.availableFundsInr.toLocaleString('en-IN')}` : 'NOT_CONNECTED'}
+                  <span
+                    className={
+                      b.status === 'CONNECTED'
+                        ? 'text-emerald-400 font-bold'
+                        : 'text-amber-400 font-bold'
+                    }
+                  >
+                    {b.status === 'CONNECTED'
+                      ? `₹${b.availableFundsInr.toLocaleString('en-IN')}`
+                      : 'NOT_CONNECTED'}
                   </span>
                 </div>
               ))
             )}
             <p className="text-[10px] text-[var(--text-muted)]">
-              Auto Stream active by default. Real-money execution locked (`LIVE_TRADING_ENABLED=false`).
+              Real-money execution locked (`LIVE_TRADING_ENABLED=false`).
             </p>
           </div>
         </Panel>
@@ -741,8 +977,8 @@ export default function DashboardPage() {
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
         <Panel
           className={watchlistOpen ? 'xl:col-span-8' : 'xl:col-span-12'}
-          title={`${instrumentMeta?.symbol ?? selectedInstrumentId} (${timeframe})`}
-          subtitle={`Data Source: ${candleProvider}`}
+          title={`${canonicalInstrument?.symbol ?? selectedInstrumentId} (${timeframe})`}
+          subtitle={`Exchange: ${activeExchange} · Data Source: ${candleProvider}`}
           right={
             <div className="flex flex-wrap items-center gap-1">
               {TIMEFRAMES.map((tf) => (
@@ -804,19 +1040,30 @@ export default function DashboardPage() {
             <div className="flex min-h-[320px] flex-col items-center justify-center rounded-lg border border-dashed border-[var(--border-subtle)] p-6 text-center text-xs">
               <p className="font-bold text-amber-400">DATA_UNAVAILABLE</p>
               <p className="mt-1 max-w-md text-[var(--text-secondary)]">
-                {candleError ?? 'No authorized candle provider available for this asset.'}
+                {candleError ??
+                  `No authorized candle provider available for ${canonicalInstrument?.symbol ?? selectedInstrumentId}.`}
               </p>
             </div>
           ) : (
             <CandlestickChart
-              seriesKey={`${selectedInstrumentId}:${timeframe}`}
+              seriesKey={`${selectedInstrumentId}:${activeExchange}:${timeframe}`}
               candles={candles}
               indicators={indicators}
-              overlays={analysis?.overlays ?? []}
+              overlays={
+                analysis && analysis.instrumentId === selectedInstrumentId ? analysis.overlays : []
+              }
               drawings={drawings}
               visibility={overlaysVisible}
-              stopLevel={analysis?.stopLossLevel ?? null}
-              targetLevel={analysis?.targetLevels?.[0] ?? null}
+              stopLevel={
+                analysis && analysis.instrumentId === selectedInstrumentId
+                  ? analysis.stopLossLevel
+                  : null
+              }
+              targetLevel={
+                analysis && analysis.instrumentId === selectedInstrumentId
+                  ? analysis.targetLevels?.[0] ?? null
+                  : null
+              }
               timeframeSeconds={TF_SECONDS[timeframe]}
             />
           )}
@@ -929,16 +1176,17 @@ export default function DashboardPage() {
         )}
       </div>
 
-      {/* Multi-Asset Signal Engine Analysis */}
+      {/* Synchronized Multi-Asset Signal Engine Analysis */}
       <Panel
-        title="Multi-Asset Quantitative Signal Analysis"
+        title={`Quantitative Signal Analysis — ${canonicalInstrument?.symbol ?? selectedInstrumentId}`}
         subtitle={
           analysis?.isAnalysisOnly
             ? 'Analysis Only (No connected broker executes this international instrument)'
             : 'Requires verified option-chain & risk approval before execution'
         }
         right={
-          analysis && (
+          analysis &&
+          analysis.instrumentId === selectedInstrumentId && (
             <div className="flex items-center gap-2">
               <DirectionBadge direction={analysis.direction} />
               <span className="rounded border border-cyan-500/40 bg-cyan-500/15 px-2 py-0.5 text-xs font-bold text-cyan-300">
@@ -948,15 +1196,15 @@ export default function DashboardPage() {
           )
         }
       >
-        {!analysis ? (
+        {!analysis || analysis.instrumentId !== selectedInstrumentId ? (
           <LoadingSkeleton rows={3} />
         ) : (
           <div className="grid grid-cols-1 gap-3 md:grid-cols-3 text-xs">
             <div className="space-y-1">
               <div className="text-[var(--text-secondary)]">Setup Lifecycle & Entry</div>
               <div>
-                Lifecycle: <strong>{telemetry.isStale ? 'NO_SETUP' : analysis.setupLifecycle}</strong> · HTF (
-                {analysis.higherTimeframe}): <strong>{analysis.higherTimeframeBias}</strong>
+                Lifecycle: <strong>{telemetry.isStale ? 'NO_SETUP' : analysis.setupLifecycle}</strong>{' '}
+                · HTF ({analysis.higherTimeframe}): <strong>{analysis.higherTimeframeBias}</strong>
               </div>
               <p className="text-[var(--text-primary)]">{analysis.entryCondition}</p>
               {analysis.stopLossLevel && (

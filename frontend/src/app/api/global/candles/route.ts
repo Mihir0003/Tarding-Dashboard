@@ -14,6 +14,7 @@ export const revalidate = 0;
 export async function GET(req: NextRequest) {
   const instrumentId =
     req.nextUrl.searchParams.get('instrumentId') ?? getServerState().selectedGlobalInstrumentId;
+  const preferredExchange = req.nextUrl.searchParams.get('exchange') ?? undefined;
   const tfRaw = req.nextUrl.searchParams.get('timeframe') ?? '15m';
   const count = Math.min(300, Math.max(30, Number(req.nextUrl.searchParams.get('count') ?? 140)));
 
@@ -28,7 +29,12 @@ export async function GET(req: NextRequest) {
   }
 
   const session = getMarketSessionSchedule(instrument.region);
-  const candleRes = await fetchGlobalCandlesWithFallback(instrument, parsedTf.data, count);
+  const [candleRes, dailyRes] = await Promise.all([
+    fetchGlobalCandlesWithFallback(instrument, parsedTf.data, count, undefined, preferredExchange),
+    parsedTf.data === '1d'
+      ? Promise.resolve(null)
+      : fetchGlobalCandlesWithFallback(instrument, '1d', 5, undefined, preferredExchange),
+  ]);
   const state = getServerState();
   const drawings = state.drawings.filter(
     (d) => d.instrumentId === instrument.id && d.timeframe === parsedTf.data,
@@ -61,17 +67,38 @@ export async function GET(req: NextRequest) {
     vwap: instrument.hasReliableVolume ? snap.vwap : candleRes.candles.map(() => null),
   };
 
-  return NextResponse.json({
-    instrument,
-    timeframe: parsedTf.data,
-    session,
-    status: 'OK',
-    freshness: candleRes.freshness,
-    provider: candleRes.provider,
-    isDelayed: candleRes.isDelayed,
-    isSimulated: false,
-    candles: candleRes.candles,
-    indicators,
-    drawings,
-  });
+  const dailySource = parsedTf.data === '1d' ? candleRes.candles : dailyRes?.candles ?? [];
+  const latestDailyBar = dailySource[dailySource.length - 1];
+  const prevDailyBar = dailySource.length >= 2 ? dailySource[dailySource.length - 2] : null;
+  const dailyReference = latestDailyBar
+    ? {
+        dailyOpenPrice: latestDailyBar.open,
+        dailyHighPrice: latestDailyBar.high,
+        dailyLowPrice: latestDailyBar.low,
+        dailyOpenTimestampUtc: new Date(latestDailyBar.time * 1000).toISOString(),
+        prevDailyClose: prevDailyBar ? prevDailyBar.close : null,
+      }
+    : null;
+
+  return NextResponse.json(
+    {
+      instrument,
+      timeframe: parsedTf.data,
+      session,
+      status: 'OK',
+      freshness: candleRes.freshness,
+      provider: candleRes.provider,
+      isDelayed: candleRes.isDelayed,
+      isSimulated: false,
+      candles: candleRes.candles,
+      dailyReference,
+      indicators,
+      drawings,
+    },
+    {
+      headers: {
+        'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate',
+      },
+    },
+  );
 }

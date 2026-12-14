@@ -92,6 +92,69 @@ test.describe('Liquidity Intelligence V4 Global Terminal E2E Suite', () => {
     await expect(page.getByText('101,456.78').first()).toBeVisible();
   });
 
+  test('switching from BTCUSD to ETHUSD synchronizes title, chart, strategy, and blocks stale BTCUSD metadata', async ({ page }) => {
+    await page.addInitScript(() => {
+      const OrigWS = window.WebSocket;
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      (window as any).WebSocket = class MockDualPairWS {
+        onopen: (() => void) | null = null;
+        onmessage: ((evt: { data: string }) => void) | null = null;
+        onclose: (() => void) | null = null;
+        onerror: (() => void) | null = null;
+        readyState = 1;
+        constructor(url: string) {
+          if (!url.includes('coinbase') && !url.includes('kraken') && !url.includes('binance')) {
+            return new OrigWS(url) as unknown as MockDualPairWS;
+          }
+          setTimeout(() => {
+            this.onopen?.();
+            // Emit BTC-USD continuously plus ETH-USD ticks to prove non-selected WS ticks never overwrite active title/quote
+            setInterval(() => {
+              this.onmessage?.({
+                data: JSON.stringify({
+                  type: 'ticker',
+                  sequence: Date.now(),
+                  product_id: 'BTC-USD',
+                  price: '99123.45',
+                  open_24h: '98000.00',
+                  high_24h: '99500.00',
+                  low_24h: '97500.00',
+                  time: new Date().toISOString(),
+                }),
+              });
+              this.onmessage?.({
+                data: JSON.stringify({
+                  type: 'ticker',
+                  sequence: Date.now() + 1,
+                  product_id: 'ETH-USD',
+                  price: '1439.50',
+                  open_24h: '1478.00',
+                  high_24h: '1489.00',
+                  low_24h: '1435.00',
+                  time: new Date().toISOString(),
+                }),
+              });
+            }, 120);
+          }, 80);
+        }
+        send() {}
+        close() {}
+      };
+    });
+
+    await page.goto('/');
+    await expect(page.getByRole('heading', { name: /BTCUSD — Bitcoin/ })).toBeVisible();
+
+    // Switch instrument selector from BTCUSD to ETHUSD
+    await page.getByLabel('Global Instrument Selector').selectOption('CRYPTO:ETHUSD');
+
+    await expect(page.getByRole('heading', { name: /ETHUSD — Ethereum/ })).toBeVisible();
+    await expect(page.getByRole('heading', { name: /BTCUSD — Bitcoin/ })).toHaveCount(0);
+    await expect(page.getByText('COINBASE:ETHUSD').first()).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Quantitative Signal Analysis — ETHUSD' })).toBeVisible();
+    await expect(page.getByText('1,439.50').first()).toBeVisible();
+  });
+
   test('authentication, market switching, capital calculator, brokers NOT_CONNECTED check, and live stream UI work', async ({ page }) => {
     await page.goto('/login');
     await page.getByRole('button', { name: 'Start Session' }).click();

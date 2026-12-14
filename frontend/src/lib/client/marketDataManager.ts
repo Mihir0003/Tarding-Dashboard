@@ -31,6 +31,38 @@ export interface NormalizedMarketTick {
   isDelayed: boolean;
 }
 
+function perfNow(): number {
+  return typeof performance !== 'undefined' && typeof performance.now === 'function'
+    ? performance.now()
+    : Date.now();
+}
+
+export function formatLatencyMs(ms: number | null | undefined): string {
+  if (ms === null || ms === undefined || !Number.isFinite(ms)) return 'N/A';
+  if (ms < 0.05) return '< 0.1 ms';
+  if (ms < 10) return `${ms.toFixed(2)} ms`;
+  return `${Math.round(ms)} ms`;
+}
+
+export function computeChangeMetrics(
+  currentPrice: number,
+  referencePrice: number | null | undefined,
+  precision = 2,
+): { absoluteChange: number; percentChange: number } | null {
+  if (
+    referencePrice === null ||
+    referencePrice === undefined ||
+    !Number.isFinite(referencePrice) ||
+    referencePrice <= 0 ||
+    !Number.isFinite(currentPrice)
+  ) {
+    return null;
+  }
+  const absoluteChange = Number((currentPrice - referencePrice).toFixed(Math.max(2, precision)));
+  const percentChange = Number((((currentPrice - referencePrice) / referencePrice) * 100).toFixed(2));
+  return { absoluteChange, percentChange };
+}
+
 export const TF_SECONDS: Record<Timeframe, number> = {
   '1m': 60,
   '3m': 180,
@@ -272,10 +304,13 @@ export interface StreamTelemetry {
   lastEventEpochMs: number | null;
   lastSuccessFetchUtc: string | null;
   processingLatencyMs: number | null;
+  medianProcessingLatencyMs: number | null;
   p95ProcessingLatencyMs: number | null;
+  connectionLatencyMs: number | null;
   exchangeAgeMs: number | null;
   eventsPerSecond: number;
   reconnectAttempts: number;
+  fallbackActive: boolean;
   isStale: boolean;
   error: string | null;
 }
@@ -305,7 +340,10 @@ class BrowserMarketDataManager {
   private listeners = new Set<TickListener>();
   private eventTimestampsWindow: number[] = [];
   private processingSamplesMs: number[] = [];
+  private connectStartedMs = new Map<'coinbase' | 'kraken' | 'binance', number>();
+  private connectionLatencyByChannel = new Map<'coinbase' | 'kraken' | 'binance', number>();
   private activeInstrumentId = 'CRYPTO:BTCUSD';
+  private preferredExchange: string | undefined;
   private onlineBound = false;
 
   public telemetry: StreamTelemetry = {
@@ -317,10 +355,13 @@ class BrowserMarketDataManager {
     lastEventEpochMs: null,
     lastSuccessFetchUtc: null,
     processingLatencyMs: null,
+    medianProcessingLatencyMs: null,
     p95ProcessingLatencyMs: null,
+    connectionLatencyMs: null,
     exchangeAgeMs: null,
     eventsPerSecond: 0,
     reconnectAttempts: 0,
+    fallbackActive: false,
     isStale: false,
     error: null,
   };
@@ -332,7 +373,7 @@ class BrowserMarketDataManager {
       window.addEventListener('online', () => this.reconnectAll());
       document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'visible') {
-          this.ensureConnected(this.activeInstrumentId);
+          this.ensureConnected(this.activeInstrumentId, this.preferredExchange);
         }
       });
     }
@@ -345,15 +386,22 @@ class BrowserMarketDataManager {
     return this.latestTicks.get(instrumentId);
   }
 
-  ensureConnected(instrumentId: string): void {
+  ensureConnected(instrumentId: string, preferredExchange?: string): void {
     this.activeInstrumentId = instrumentId;
+    this.preferredExchange = preferredExchange;
     if (typeof window === 'undefined' || typeof WebSocket === 'undefined') return;
 
-    const needsUsdt = instrumentId.endsWith('USDT');
-    if (needsUsdt) {
+    const exch = preferredExchange?.toUpperCase();
+    if (exch === 'KRAKEN') {
+      this.connectChannel('kraken');
+      return;
+    }
+    if (exch === 'BINANCE' || instrumentId.endsWith('USDT')) {
       this.connectChannel('binance');
       this.connectChannel('kraken');
-    } else if (instrumentId.startsWith('CRYPTO:')) {
+      return;
+    }
+    if (instrumentId.startsWith('CRYPTO:')) {
       this.connectChannel('coinbase');
     }
   }
@@ -397,10 +445,15 @@ class BrowserMarketDataManager {
     };
 
     try {
+      this.connectStartedMs.set(channel, perfNow());
       const ws = new WebSocket(url);
       this.sockets.set(channel, ws);
 
       ws.onopen = () => {
+        const started = this.connectStartedMs.get(channel);
+        if (started !== undefined) {
+          this.connectionLatencyByChannel.set(channel, Number((perfNow() - started).toFixed(2)));
+        }
         this.attempts.set(channel, 0);
         if (channel === 'coinbase') {
           ws.send(
@@ -431,35 +484,40 @@ class BrowserMarketDataManager {
       };
 
       ws.onmessage = (evt) => {
-        const receiptMs = Date.now();
+        const receiptEpochMs = Date.now();
+        const parseStartPerf = perfNow();
         try {
           const parsed = JSON.parse(String(evt.data)) as Record<string, unknown>;
           const tick =
             channel === 'coinbase'
-              ? parseCoinbaseTickerMessage(parsed, receiptMs)
+              ? parseCoinbaseTickerMessage(parsed, receiptEpochMs)
               : channel === 'kraken'
-                ? parseKrakenTickerMessage(parsed, receiptMs)
-                : parseBinanceTickerMessage(parsed, receiptMs);
+                ? parseKrakenTickerMessage(parsed, receiptEpochMs)
+                : parseBinanceTickerMessage(parsed, receiptEpochMs);
           if (!tick) return;
 
-          // Sequence & duplicate/out-of-order protection
+          // Sequence & duplicate/out-of-order protection scoped by exchange + instrument
+          const seqKey = `${tick.exchange}:${tick.instrumentId}`;
           if (tick.sequence !== null) {
-            const prevSeq = this.lastSequences.get(tick.instrumentId);
+            const prevSeq = this.lastSequences.get(seqKey);
             if (prevSeq !== undefined && tick.sequence <= prevSeq) return;
-            this.lastSequences.set(tick.instrumentId, tick.sequence);
+            this.lastSequences.set(seqKey, tick.sequence);
           }
 
+          this.latestTicks.set(`${tick.exchange}:${tick.instrumentId}`, tick);
           this.latestTicks.set(tick.instrumentId, tick);
-          this.eventTimestampsWindow.push(receiptMs);
+          this.eventTimestampsWindow.push(receiptEpochMs);
           this.eventTimestampsWindow = this.eventTimestampsWindow.filter(
-            (t) => receiptMs - t <= 1000,
+            (t) => receiptEpochMs - t <= 1000,
           );
 
-          const procMs = Math.max(0, Date.now() - receiptMs);
+          const procMs = Number(Math.max(0.01, perfNow() - parseStartPerf).toFixed(2));
           this.processingSamplesMs.push(procMs);
           if (this.processingSamplesMs.length > 100) this.processingSamplesMs.shift();
           const sortedSamples = [...this.processingSamplesMs].sort((a, b) => a - b);
-          const p95 = sortedSamples[Math.min(sortedSamples.length - 1, Math.floor(sortedSamples.length * 0.95))];
+          const median = sortedSamples[Math.floor(sortedSamples.length * 0.5)] ?? procMs;
+          const p95 = sortedSamples[Math.min(sortedSamples.length - 1, Math.floor(sortedSamples.length * 0.95))] ?? procMs;
+          const isFallback = channel === 'kraken' && this.preferredExchange !== 'KRAKEN' && !this.activeInstrumentId.endsWith('USDT');
 
           this.telemetry = {
             connectionState: 'LIVE_STREAMING',
@@ -468,14 +526,17 @@ class BrowserMarketDataManager {
             transport: 'WEBSOCKET',
             lastEventUtc: tick.eventTimestampUtc,
             lastEventEpochMs: tick.eventEpochMs,
-            lastSuccessFetchUtc: new Date(receiptMs).toISOString(),
+            lastSuccessFetchUtc: new Date(receiptEpochMs).toISOString(),
             processingLatencyMs: procMs,
+            medianProcessingLatencyMs: median,
             p95ProcessingLatencyMs: p95,
-            exchangeAgeMs: Math.max(0, receiptMs - tick.eventEpochMs),
+            connectionLatencyMs: this.connectionLatencyByChannel.get(channel) ?? null,
+            exchangeAgeMs: Math.max(0, receiptEpochMs - tick.eventEpochMs),
             eventsPerSecond: this.eventTimestampsWindow.length,
             reconnectAttempts: 0,
+            fallbackActive: isFallback,
             isStale: false,
-            error: null,
+            error: isFallback ? 'Coinbase stream disconnected; active Kraken WebSocket fallback.' : null,
           };
 
           for (const listener of this.listeners) {
