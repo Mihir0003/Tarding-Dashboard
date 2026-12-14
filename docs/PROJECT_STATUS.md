@@ -10,4 +10,4 @@
 | Phase 6: Groww & Angel One Integrations | **Scaffolded / Blocked on Credentials** | Adapter contracts implemented; awaiting official API keys, tokens, static IP |
 | Phase 7: FastAPI Persistent Worker & Session Manager | **Implemented & Tested** | IST session window manager, WebSocket heartbeat, Fernet encryption |
 | Phase 8: Controlled Live Order Execution | **Locked (`LIVE_TRADING_ENABLED=false`)** | Pre-trade gates & approval hash implemented; real execution disabled by safety policy |
-| Phase 9: GitHub Push, Vercel & Render Deployment | **Local Git Ready / Blocked on Remote Auth** | Local git initialized; remote push/deploy awaiting authenticated `gh` & `vercel` access |
+| Phase 9: GitHub Push, Vercel & Render Deployment | **Pushed to GitHub / Vercel & Render Pending** | Pushed `main` to `https://github.com/Mihir0003/Tarding-Dashboard.git`; Vercel (`UNABLE_TO_GET_ISSUER_CERT_LOCALLY`) & Render deployment pending |
