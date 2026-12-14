@@ -3,6 +3,7 @@ import { isLiveTradingKillSwitchActive } from '../auth';
 import { getIndianMarketSessionInfo } from '../marketSession';
 import { getServerState } from '../store';
 import { AngelOneBrokerAdapter } from './angelOne';
+import { isBrokerStatusConnected } from './credentialVault';
 import { GrowwBrokerAdapter } from './groww';
 import { MockBrokerAdapter } from './mock';
 import { BrokerComplianceChecklist, IBrokerAdapter } from './types';
@@ -28,7 +29,7 @@ export async function evaluateLiveComplianceChecklist(params: {
   const session = getIndianMarketSessionInfo();
   const state = getServerState();
 
-  const brokerAuthorized = params.brokerId !== 'mock' && status.status === 'CONNECTED';
+  const brokerAuthorized = params.brokerId !== 'mock' && isBrokerStatusConnected(status.status);
   const staticIpSatisfied = !status.staticIpRequired || status.staticIpConfigured;
   const marketSessionValid = session.isTradingWindowOpen;
   const instrumentVerified = params.order ? params.order.checks.instrumentVerified : true;

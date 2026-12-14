@@ -1,11 +1,27 @@
-# Deployment Guide (Liquidity Intelligence V4.3)
+# Deployment Guide (Liquidity Intelligence V5)
 
 ## 1. GitHub & CI/CD
 
 - **Repository**: https://github.com/Mihir0003/Tarding-Dashboard.git (`main`)
 - **CI Workflow**: `.github/workflows/ci.yml` runs `build:packages`, `typecheck`, `lint`, `Vitest`, `Pytest`, and `next build`.
 
-## 2. Mobile PWA Installation (After Production HTTPS Deploy)
+## 2. Indian Broker Setup & Static IP Architecture
+
+### Groww Trading API v1
+1. Enable **Trading API** in Groww Web (`Profile -> Settings -> Trading APIs`; paid API subscription may apply per Groww schedule).
+2. Generate `GROWW_API_KEY` + `GROWW_API_SECRET` (SHA-256 checksum flow) or daily Access Token (resets ~06:00 IST daily).
+3. Register your fixed outbound Static IPv4 in Groww API Portal and set `GROWW_STATIC_IP`.
+
+### Angel One SmartAPI
+1. Create a Trading app on `https://smartapi.angelone.in/` and whitelist your primary Static IPv4 (`ANGEL_ONE_STATIC_IP`).
+2. Enable 2FA TOTP (`https://smartapi.angelone.in/enable-totp`).
+3. Configure `ANGEL_ONE_API_KEY`, `ANGEL_ONE_CLIENT_CODE`, transient PIN (`ANGEL_ONE_MPIN`), `ANGEL_ONE_TOTP_SECRET` (or enter daily 6-digit TOTP in **My Brokers -> Connect Broker**).
+
+### Static Outbound IP Note (Vercel vs Render / VPS)
+- Standard **Vercel Serverless Functions** use dynamic egress IPs and cannot guarantee a broker-whitelisted Static IP.
+- Standard Render Starter web services also do not guarantee a dedicated static IP without explicit static outbound IPs / NAT gateway; provision a static-IP execution gateway before setting `LIVE_TRADING_ENABLED=true`.
+
+## 3. Mobile PWA Installation (After Production HTTPS Deploy)
 
 - **Android Chrome**: Open the deployed Vercel HTTPS URL -> tap **Install App** in the header (when Chromium fires `beforeinstallprompt`) or browser menu -> **Install app** / **Add to Home screen**.
 - **iPhone / iPad Safari**: Open the deployed Vercel HTTPS URL in Safari -> tap **Share** (`↑`) -> **Add to Home Screen** (also accessible from the **Install App** button in the header).

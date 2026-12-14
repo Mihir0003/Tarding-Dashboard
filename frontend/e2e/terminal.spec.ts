@@ -172,6 +172,12 @@ test.describe('Liquidity Intelligence V4 Global Terminal E2E Suite', () => {
     await expect(page.getByRole('heading', { name: 'Groww Trading API' })).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Angel One SmartAPI' })).toBeVisible();
     await expect(page.getByText('MockBroker (Paper & Demo Engine)')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Test Connection' }).first()).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Setup Guide' }).first()).toBeVisible();
+
+    await page.goto('/terminal');
+    await expect(page.getByRole('heading', { name: 'LI Execution Terminal' })).toBeVisible();
+    await expect(page.getByRole('button', { name: /SELL \(Exit Long Only\)/ })).toBeVisible();
 
     await page.goto('/live-stream');
     await expect(page.getByRole('heading', { name: 'Session Configuration & Controls' })).toBeVisible();

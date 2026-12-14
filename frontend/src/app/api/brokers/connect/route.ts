@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { BrokerIdSchema } from '@liquidity-intelligence/shared-types';
+import { isDemoModeEnabled } from '@/lib/server/auth';
 import { AngelOneBrokerAdapter } from '@/lib/server/brokers/angelOne';
 import { GrowwBrokerAdapter } from '@/lib/server/brokers/groww';
 import { getBrokerAdapter } from '@/lib/server/brokers/registry';
@@ -11,6 +12,18 @@ const ConnectSchema = z.object({
   brokerId: BrokerIdSchema,
   setAsActiveExecution: z.boolean().optional(),
   setAsActiveMarketData: z.boolean().optional(),
+  credentials: z
+    .object({
+      apiKey: z.string().min(4).max(512).optional(),
+      apiSecret: z.string().min(4).max(512).optional(),
+      accessToken: z.string().min(8).max(4096).optional(),
+      clientCode: z.string().min(2).max(64).optional(),
+      mpin: z.string().min(2).max(64).optional(),
+      totp: z.string().regex(/^\d{6}$/).optional(),
+      totpSecret: z.string().min(8).max(128).optional(),
+      staticIp: z.string().min(7).max(64).optional(),
+    })
+    .optional(),
 });
 
 export async function POST(req: NextRequest) {
@@ -24,66 +37,61 @@ export async function POST(req: NextRequest) {
   }
 
   const state = getServerState();
-  const { brokerId, setAsActiveExecution, setAsActiveMarketData } = parsed.data;
+  const { brokerId, setAsActiveExecution, setAsActiveMarketData, credentials } = parsed.data;
 
-  // Never fabricate real broker authentication without configured official credentials
-  if (brokerId === 'groww' && !process.env.GROWW_ACCESS_TOKEN && !process.env.GROWW_API_KEY) {
+  if (brokerId === 'mock' && !isDemoModeEnabled() && process.env.NODE_ENV !== 'test') {
     return NextResponse.json(
-      {
-        error:
-          'Groww Trading API credentials are not configured in server environment variables. Never enter personal passwords in an imitation form; configure official GROWW_API_KEY / GROWW_ACCESS_TOKEN first.',
-        requiresCredentials: true,
-        brokerId: 'groww',
-      },
-      { status: 412 },
-    );
-  }
-
-  if (
-    brokerId === 'angel_one' &&
-    (!process.env.ANGEL_ONE_API_KEY || !process.env.ANGEL_ONE_CLIENT_CODE)
-  ) {
-    return NextResponse.json(
-      {
-        error:
-          'Angel One SmartAPI credentials (ANGEL_ONE_API_KEY, ANGEL_ONE_CLIENT_CODE, MPIN, TOTP, Static IP) are not configured on the server.',
-        requiresCredentials: true,
-        brokerId: 'angel_one',
-      },
-      { status: 412 },
+      { error: 'MockBroker cannot be enabled as a live production execution broker.' },
+      { status: 403 },
     );
   }
 
   if (brokerId === 'groww') {
     const adapter = getBrokerAdapter('groww') as GrowwBrokerAdapter;
-    const sessionCheck = await adapter.validateSession();
-    if (!sessionCheck.valid) {
+    const result = credentials
+      ? await adapter.connectWithCredentials(credentials)
+      : await adapter.validateSession().then((s) => ({
+          ok: s.valid,
+          status: s.status ?? 'SESSION_EXPIRED',
+          reason: s.reason,
+        }));
+
+    if (!result.ok) {
       return NextResponse.json(
         {
           error:
-            sessionCheck.reason ??
-            'Groww session validation failed. Verify GROWW_API_KEY / GROWW_ACCESS_TOKEN and subscription.',
+            result.reason ??
+            'Groww Trade API verification failed. Configure official GROWW_API_KEY / GROWW_ACCESS_TOKEN or check session expiry (06:00 IST reset).',
+          status: result.status,
           requiresCredentials: true,
           brokerId: 'groww',
         },
-        { status: 503 },
+        { status: result.status === 'CONFIGURATION_REQUIRED' ? 412 : 401 },
       );
     }
   }
 
   if (brokerId === 'angel_one') {
     const adapter = getBrokerAdapter('angel_one') as AngelOneBrokerAdapter;
-    const sessionCheck = await adapter.validateSession();
-    if (!sessionCheck.valid) {
+    const result = credentials
+      ? await adapter.connectWithCredentials(credentials)
+      : await adapter.validateSession().then((s) => ({
+          ok: s.valid,
+          status: s.status ?? 'SESSION_EXPIRED',
+          reason: s.reason,
+        }));
+
+    if (!result.ok) {
       return NextResponse.json(
         {
           error:
-            sessionCheck.reason ??
-            'Angel One SmartAPI session validation failed. Verify SmartAPI credentials, TOTP, and static IP.',
+            result.reason ??
+            'Angel One SmartAPI authentication failed. Verify SmartAPI Key, Client Code, PIN, TOTP, and Static IP.',
+          status: result.status,
           requiresCredentials: true,
           brokerId: 'angel_one',
         },
-        { status: 503 },
+        { status: result.status === 'CONFIGURATION_REQUIRED' ? 412 : 401 },
       );
     }
   }
@@ -94,7 +102,7 @@ export async function POST(req: NextRequest) {
       ...b,
       isActiveExecutionBroker: b.brokerId === brokerId,
     }));
-    appendAuditLog('BROKER', `Active execution broker switched to ${brokerId}`, auth.user.email);
+    appendAuditLog('BROKER', `Active execution broker verified & switched to ${brokerId}`, auth.user.email);
   }
 
   if (setAsActiveMarketData) {
@@ -107,12 +115,16 @@ export async function POST(req: NextRequest) {
   }
 
   const updatedStatus = await getBrokerAdapter(brokerId).getStatus();
-  state.brokers = state.brokers.map((b) => (b.brokerId === brokerId ? updatedStatus : b));
-  await persistServerState();
+  const exists = state.brokers.some((b) => b.brokerId === brokerId);
+  state.brokers = exists
+    ? state.brokers.map((b) => (b.brokerId === brokerId ? updatedStatus : b))
+    : [...state.brokers, updatedStatus];
+  persistServerState();
 
   return NextResponse.json({
     activeExecutionBroker: state.activeExecutionBroker,
     activeMarketDataProvider: state.activeMarketDataProvider,
+    broker: updatedStatus,
     brokers: state.brokers,
     capabilities: getBrokerAdapter(brokerId).getCapabilities(),
   });

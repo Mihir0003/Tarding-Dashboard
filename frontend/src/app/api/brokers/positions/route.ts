@@ -1,7 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { BrokerIdSchema } from '@liquidity-intelligence/shared-types';
 import { getBrokerAdapter } from '@/lib/server/brokers/registry';
 import { requireAuthorizedRequest } from '@/lib/server/http';
-import { getServerState } from '@/lib/server/store';
+import { getServerState, persistServerState } from '@/lib/server/store';
+
+export const dynamic = 'force-dynamic';
+export const revalidate = 0;
 
 export async function GET(req: NextRequest) {
   const auth = await requireAuthorizedRequest(req, 'brokers-positions');
@@ -9,27 +13,33 @@ export async function GET(req: NextRequest) {
 
   const state = getServerState();
   const mode = req.nextUrl.searchParams.get('mode');
+  const requestedBroker = req.nextUrl.searchParams.get('brokerId');
+  const parsedBroker = requestedBroker ? BrokerIdSchema.safeParse(requestedBroker) : null;
+  const brokerId =
+    parsedBroker && parsedBroker.success ? parsedBroker.data : state.activeExecutionBroker;
   const includeReal = mode === 'CONFIRMED_LIVE';
 
   let positions = state.paperPositions;
   if (includeReal) {
-    if (state.activeExecutionBroker === 'mock') {
+    if (brokerId === 'mock') {
       positions = state.livePositions;
     } else {
-      const adapter = getBrokerAdapter(state.activeExecutionBroker);
+      const adapter = getBrokerAdapter(brokerId);
       const session = await adapter.validateSession();
       if (!session.valid) {
         return NextResponse.json(
           {
-            error: `Live positions unavailable for ${state.activeExecutionBroker}: ${session.reason ?? 'Session invalid or not configured'}`,
-            code: 'DATA_UNAVAILABLE',
-            brokerId: state.activeExecutionBroker,
+            error: `Live positions unavailable for ${brokerId}: ${session.reason ?? 'Session invalid or not configured'}`,
+            code: session.status ?? 'DATA_UNAVAILABLE',
+            brokerId,
             positions: [],
           },
           { status: 503 },
         );
       }
       positions = await adapter.getPositions();
+      state.livePositions = positions;
+      persistServerState();
     }
   }
 
@@ -41,6 +51,7 @@ export async function GET(req: NextRequest) {
   );
 
   return NextResponse.json({
+    brokerId,
     executionMode: includeReal ? 'CONFIRMED_LIVE' : 'PAPER_TRADING',
     positions,
     totalUnrealizedPnlInr,

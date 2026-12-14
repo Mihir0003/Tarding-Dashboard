@@ -37,6 +37,9 @@ export const OrderSafetyChecksSchema = z.object({
 });
 export type OrderSafetyChecks = z.infer<typeof OrderSafetyChecksSchema>;
 
+export const OrderProductTypeSchema = z.enum(['NRML', 'MIS', 'CARRYFORWARD', 'INTRADAY', 'CNC']);
+export type OrderProductType = z.infer<typeof OrderProductTypeSchema>;
+
 export const OrderTicketSchema = z.object({
   orderId: z.string(),
   brokerOrderId: z.string().nullable(),
@@ -57,6 +60,8 @@ export const OrderTicketSchema = z.object({
   quantity: z.number().int().positive(),
   filledQuantity: z.number().int().nonnegative(),
   averageFillPrice: z.number().nonnegative().nullable(),
+  productType: OrderProductTypeSchema.optional(),
+  validity: z.enum(['DAY', 'IOC']).optional(),
   orderType: OrderTypeSchema,
   limitPrice: z.number().nonnegative().nullable(),
   triggerPrice: z.number().nonnegative().nullable(),

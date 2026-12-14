@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { getBrokerAdapter } from '@/lib/server/brokers/registry';
 import { requireAuthorizedRequest } from '@/lib/server/http';
-import { appendAuditLog, getServerState } from '@/lib/server/store';
+import { appendAuditLog, getServerState, persistServerState } from '@/lib/server/store';
 
 const ReconcileSchema = z.object({
   orderId: z.string().min(4),
@@ -33,7 +33,9 @@ export async function POST(req: NextRequest) {
   order.status = res.status;
   order.filledQuantity = res.filledQuantity;
   order.averageFillPrice = res.averageFillPrice;
+  if (res.brokerOrderId) order.brokerOrderId = res.brokerOrderId;
   order.updatedAtUtc = new Date().toISOString();
+  persistServerState();
 
   appendAuditLog(
     'ORDER_RECONCILE',

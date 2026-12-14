@@ -9,6 +9,7 @@ vi.mock('next/headers', () => ({
 
 import { POST as previewOrder } from '@/app/api/orders/preview/route';
 import { POST as confirmOrder } from '@/app/api/orders/confirm/route';
+import { POST as cancelOrder } from '@/app/api/orders/cancel/route';
 import { POST as webhookHandler } from '@/app/api/webhooks/tradingview/route';
 import { getServerState, resetDemoState } from '@/lib/server/store';
 
@@ -119,5 +120,88 @@ describe('Order Lifecycle & Security Contracts', () => {
     });
     const res = await webhookHandler(req);
     expect([401, 503]).toContain(res.status);
+  });
+
+  it('blocks CONFIRMED_LIVE orders on MockBroker and does not fake cancel live broker orders when broker fails', async () => {
+    resetDemoState();
+    const state = getServerState();
+
+    const liveMockReq = new NextRequest('http://localhost:3000/api/orders/preview', {
+      method: 'POST',
+      body: JSON.stringify({
+        idempotencyKey: `live-mock-${Date.now()}`,
+        brokerId: 'mock',
+        executionMode: 'CONFIRMED_LIVE',
+        side: 'BUY',
+        index: 'NIFTY 50',
+        exchange: 'NFO',
+        tradingSymbol: 'NIFTY26D1724450CE',
+        instrumentToken: 'DEMO-NFO-24450CE',
+        strike: 24450,
+        expiry: '2026-12-17',
+        optionType: 'CE',
+        lots: 1,
+        orderType: 'LIMIT',
+        limitPrice: 96,
+      }),
+    });
+    const lmRes = await previewOrder(liveMockReq);
+    expect(lmRes.status).toBe(400);
+
+    // Submitted live order must call real adapter cancel; while kill-switch is active cancel rejects with 502 instead of falsely marking CANCELLED
+    state.liveOrders.unshift({
+      orderId: 'ord-live-cancel-1',
+      brokerOrderId: 'GRW-777',
+      idempotencyKey: 'idem-cancel-1',
+      brokerId: 'groww',
+      executionMode: 'CONFIRMED_LIVE',
+      strategySource: 'hybrid',
+      side: 'BUY',
+      index: 'NIFTY 50',
+      exchange: 'NFO',
+      tradingSymbol: 'NIFTY26D1724450CE',
+      instrumentToken: '45001',
+      strike: 24450,
+      expiry: '2026-12-17',
+      optionType: 'CE',
+      lots: 1,
+      lotSize: 75,
+      quantity: 75,
+      filledQuantity: 0,
+      averageFillPrice: null,
+      orderType: 'LIMIT',
+      limitPrice: 96,
+      triggerPrice: null,
+      stopLoss: 76,
+      target1: 125,
+      target2: 145,
+      status: 'OPEN',
+      approvalHash: 'abc',
+      confirmationExpiresAtUtc: '2099-01-01T00:00:00.000Z',
+      createdAtUtc: '2026-12-14T09:00:00.000Z',
+      updatedAtUtc: '2026-12-14T09:00:00.000Z',
+      checks: {
+        userAuthenticated: true,
+        brokerConnected: true,
+        quoteFresh: true,
+        instrumentVerified: true,
+        riskApproved: true,
+        dailyLossOk: true,
+        duplicateChecked: true,
+        explicitApproved: true,
+        liveKillSwitchAllows: false,
+      },
+      estimatedChargesInr: 58,
+      rejectionReason: null,
+      isSimulated: false,
+    });
+
+    const cancelReq = new NextRequest('http://localhost:3000/api/orders/cancel', {
+      method: 'POST',
+      body: JSON.stringify({ orderId: 'ord-live-cancel-1' }),
+    });
+    const cancelRes = await cancelOrder(cancelReq);
+    expect(cancelRes.status).toBe(502);
+    expect(state.liveOrders.find((o) => o.orderId === 'ord-live-cancel-1')?.status).toBe('OPEN');
   });
 });

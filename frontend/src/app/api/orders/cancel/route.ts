@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
+import { getBrokerAdapter } from '@/lib/server/brokers/registry';
 import { requireAuthorizedRequest } from '@/lib/server/http';
 import { appendAuditLog, getServerState, persistServerState } from '@/lib/server/store';
 
@@ -33,10 +34,27 @@ export async function POST(req: NextRequest) {
     );
   }
 
+  // For live broker orders that already reached the broker, execute genuine API cancel first
+  if (
+    order.executionMode === 'CONFIRMED_LIVE' &&
+    order.brokerId !== 'mock' &&
+    order.status !== 'AWAITING_CONFIRMATION' &&
+    order.brokerOrderId
+  ) {
+    const adapter = getBrokerAdapter(order.brokerId);
+    const res = await adapter.cancelOrder(order.brokerOrderId);
+    if (!res.success) {
+      return NextResponse.json(
+        { error: res.message, brokerResult: res },
+        { status: 502 },
+      );
+    }
+  }
+
   order.status = 'CANCELLED';
   order.updatedAtUtc = new Date().toISOString();
-  appendAuditLog('ORDER_CANCEL', `Cancelled order ${order.orderId}`, auth.user.email);
-  await persistServerState();
+  appendAuditLog('ORDER_CANCEL', `Cancelled order ${order.orderId} (${order.brokerId})`, auth.user.email);
+  persistServerState();
 
   return NextResponse.json({ order });
 }

@@ -116,14 +116,30 @@ export async function POST(req: NextRequest) {
     order.rejectionReason = liveRes.success ? null : liveRes.message;
     order.updatedAtUtc = new Date().toISOString();
 
+    if (liveRes.success && liveRes.brokerOrderId) {
+      const recon = await adapter.reconcileOrder(order).catch(() => null);
+      if (recon && recon.success) {
+        order.status = recon.status;
+        order.filledQuantity = recon.filledQuantity;
+        order.averageFillPrice = recon.averageFillPrice;
+        order.updatedAtUtc = new Date().toISOString();
+      }
+      const updatedPositions = await adapter.getPositions().catch(() => null);
+      if (updatedPositions) {
+        state.livePositions = updatedPositions;
+      }
+    }
+
+    persistServerState();
     appendAuditLog(
       'LIVE_ORDER_SUBMIT',
-      `Live order ${order.orderId} (${order.brokerId}) -> ${liveRes.status}: ${liveRes.message}`,
+      `Live order ${order.orderId} (${order.brokerId}) -> ${order.status}: ${liveRes.message}`,
       auth.user.email,
     );
     return NextResponse.json({
       order,
-      reconciliationRequired: liveRes.uncertainTimeout ?? false,
+      reconciliationRequired: liveRes.uncertainTimeout ?? order.status === 'SUBMITTED',
+      positions: state.livePositions,
     });
   }
 

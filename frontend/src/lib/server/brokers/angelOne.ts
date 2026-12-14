@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import {
   BrokerAccountSummary,
+  BrokerConnectionStatus,
   Candle,
   IndexSymbol,
   InstrumentMetadata,
@@ -11,6 +12,15 @@ import {
   Timeframe,
 } from '@liquidity-intelligence/shared-types';
 import { getServerState } from '../store';
+import {
+  clearVaultedBrokerCredentials,
+  computeNextIstResetUtc,
+  extractJwtExpiryUtc,
+  getVaultedBrokerCredentials,
+  isBrokerStatusConnected,
+  maskAccountId,
+  setVaultedBrokerCredentials,
+} from './credentialVault';
 import {
   BrokerAccountProfile,
   BrokerCapabilities,
@@ -131,21 +141,32 @@ export interface AngelOneConfig {
  */
 export class AngelOneBrokerAdapter implements IBrokerAdapter {
   readonly brokerId = 'angel_one' as const;
-  private readonly apiKey: string;
-  private readonly clientCode: string;
-  private readonly mpin: string;
-  private readonly totpSecret: string;
-  private readonly staticIp: string;
+  private apiKey: string;
+  private clientCode: string;
+  private mpin: string;
+  private totpSecret: string;
+  private staticIp: string;
   private accessToken: string;
   private readonly fetchFn: typeof fetch;
+  private readonly useRuntimeVault: boolean;
 
   constructor(cfg: AngelOneConfig = {}) {
-    this.apiKey = cfg.apiKey ?? process.env.ANGEL_ONE_API_KEY ?? '';
-    this.clientCode = cfg.clientCode ?? process.env.ANGEL_ONE_CLIENT_CODE ?? '';
+    const hasExplicitCfg =
+      cfg.apiKey !== undefined ||
+      cfg.clientCode !== undefined ||
+      cfg.mpin !== undefined ||
+      cfg.totpSecret !== undefined ||
+      cfg.staticIp !== undefined ||
+      cfg.accessToken !== undefined;
+    this.useRuntimeVault = !hasExplicitCfg;
+    const vaulted = this.useRuntimeVault ? getVaultedBrokerCredentials('angel_one') : null;
+    this.apiKey = cfg.apiKey ?? vaulted?.apiKey ?? process.env.ANGEL_ONE_API_KEY ?? '';
+    this.clientCode = cfg.clientCode ?? vaulted?.clientCode ?? process.env.ANGEL_ONE_CLIENT_CODE ?? '';
     this.mpin = cfg.mpin ?? process.env.ANGEL_ONE_MPIN ?? '';
     this.totpSecret = cfg.totpSecret ?? process.env.ANGEL_ONE_TOTP_SECRET ?? '';
-    this.staticIp = cfg.staticIp ?? process.env.ANGEL_ONE_STATIC_IP ?? '';
-    this.accessToken = cfg.accessToken ?? process.env.ANGEL_ONE_ACCESS_TOKEN ?? '';
+    this.staticIp = cfg.staticIp ?? vaulted?.staticIp ?? process.env.ANGEL_ONE_STATIC_IP ?? '';
+    this.accessToken =
+      cfg.accessToken ?? vaulted?.accessToken ?? process.env.ANGEL_ONE_ACCESS_TOKEN ?? '';
     this.fetchFn = cfg.fetchImpl ?? fetch;
   }
 
@@ -206,12 +227,15 @@ export class AngelOneBrokerAdapter implements IBrokerAdapter {
     };
   }
 
-  async authenticateSession(): Promise<boolean> {
-    if (!this.apiKey || !this.clientCode || !this.mpin || !this.totpSecret) {
-      return false;
+  async authenticateSession(explicitTotp?: string): Promise<{ ok: boolean; reason?: string }> {
+    const totp = explicitTotp?.trim() || (this.totpSecret ? generateTotpCode(this.totpSecret) : '');
+    if (!this.apiKey || !this.clientCode || !this.mpin || !totp) {
+      return {
+        ok: false,
+        reason: 'Missing SmartAPI API key, Client Code, Trading PIN, or 6-digit TOTP.',
+      };
     }
     try {
-      const totp = generateTotpCode(this.totpSecret);
       const res = await this.fetchFn(
         `${ANGEL_ONE_BASE}/rest/auth/angelbroking/user/v1/loginByPassword`,
         {
@@ -234,79 +258,219 @@ export class AngelOneBrokerAdapter implements IBrokerAdapter {
           signal: AbortSignal.timeout(7000),
         },
       );
-      if (!res.ok) return false;
-      const json = (await res.json()) as {
+      const json = (await res.json().catch(() => ({}))) as {
         status?: boolean;
+        message?: string;
+        errorcode?: string;
         data?: { jwtToken?: string };
       };
-      if (json.status && json.data?.jwtToken) {
-        this.accessToken = json.data.jwtToken;
-        return true;
+      if (!res.ok || !json.status || !json.data?.jwtToken) {
+        return {
+          ok: false,
+          reason: json.message ?? `Angel One SmartAPI login HTTP ${res.status}`,
+        };
       }
-      return false;
-    } catch {
-      return false;
+      this.accessToken = json.data.jwtToken;
+      if (this.useRuntimeVault) {
+        // Store encrypted JWT session token ONLY — never persist raw MPIN or TOTP secret on disk
+        setVaultedBrokerCredentials('angel_one', {
+          apiKey: this.apiKey,
+          clientCode: this.clientCode,
+          accountIdentifierMasked: maskAccountId(this.clientCode) ?? undefined,
+          accessToken: this.accessToken,
+          staticIp: this.staticIp || undefined,
+          sessionExpiryUtc:
+            extractJwtExpiryUtc(this.accessToken) ?? computeNextIstResetUtc(5, 30),
+          lastVerifiedAtUtc: new Date().toISOString(),
+          lastError: null,
+        });
+      }
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        reason: err instanceof Error ? err.message : 'Network error connecting to SmartAPI.',
+      };
+    }
+  }
+
+  async connectWithCredentials(params: {
+    apiKey?: string;
+    clientCode?: string;
+    mpin?: string;
+    totp?: string;
+    totpSecret?: string;
+    accessToken?: string;
+    staticIp?: string;
+  }): Promise<{ ok: boolean; status: BrokerConnectionStatus; reason?: string }> {
+    if (params.apiKey) this.apiKey = params.apiKey.trim();
+    if (params.clientCode) this.clientCode = params.clientCode.trim().toUpperCase();
+    if (params.mpin) this.mpin = params.mpin.trim();
+    if (params.totpSecret) this.totpSecret = params.totpSecret.trim();
+    if (params.accessToken) this.accessToken = params.accessToken.trim();
+    if (params.staticIp) this.staticIp = params.staticIp.trim();
+
+    if (!this.accessToken || params.totp || (this.mpin && (this.totpSecret || params.totp))) {
+      if (params.totp || this.totpSecret) {
+        const authRes = await this.authenticateSession(params.totp);
+        if (!authRes.ok) {
+          return {
+            ok: false,
+            status: 'AUTHENTICATION_REQUIRED',
+            reason: authRes.reason,
+          };
+        }
+      }
+    }
+
+    const session = await this.validateSession();
+    if (!session.valid) {
+      return {
+        ok: false,
+        status: session.status ?? 'CONNECTION_FAILED',
+        reason: session.reason,
+      };
+    }
+
+    const profile = await this.getAccountProfile();
+    if (this.useRuntimeVault) {
+      setVaultedBrokerCredentials('angel_one', {
+        apiKey: this.apiKey,
+        clientCode: profile.clientId ?? this.clientCode,
+        accountIdentifierMasked: maskAccountId(profile.clientId ?? this.clientCode) ?? undefined,
+        accessToken: this.accessToken,
+        staticIp: this.staticIp || undefined,
+        sessionExpiryUtc:
+          session.expiresAtUtc ??
+          extractJwtExpiryUtc(this.accessToken) ??
+          computeNextIstResetUtc(5, 30),
+        lastVerifiedAtUtc: new Date().toISOString(),
+        lastError: null,
+      });
+    }
+
+    const staticOk = Boolean(this.staticIp || process.env.ANGEL_ONE_STATIC_IP);
+    const liveReady = staticOk && process.env.LIVE_TRADING_ENABLED === 'true';
+    return {
+      ok: true,
+      status: liveReady ? 'CONNECTED_TRADING' : 'CONNECTED_READ_ONLY',
+    };
+  }
+
+  disconnect(): void {
+    this.accessToken = '';
+    if (this.useRuntimeVault) {
+      clearVaultedBrokerCredentials('angel_one');
     }
   }
 
   async getStatus(): Promise<BrokerAccountSummary> {
     const state = getServerState();
-    const credsPresent = Boolean(this.apiKey && this.clientCode);
-    const staticIpConfigured = Boolean(this.staticIp);
+    const vaulted = this.useRuntimeVault ? getVaultedBrokerCredentials('angel_one') : null;
+    const credsPresent = Boolean(this.apiKey && (this.clientCode || this.accessToken));
+    const staticIpConfigured = Boolean(
+      this.staticIp || vaulted?.staticIp || process.env.ANGEL_ONE_STATIC_IP,
+    );
+
     let funds = 0;
     let marginUsed = 0;
-    let status: BrokerAccountSummary['status'] = credsPresent ? 'CONNECTED' : 'REQUIRES_AUTH';
+    let availableMargin = 0;
+    let status: BrokerConnectionStatus = 'NOT_CONNECTED';
+    let lastError: string | null = null;
+    let accountIdentifierMasked =
+      vaulted?.accountIdentifierMasked ?? maskAccountId(this.clientCode);
+    let sessionExpiryUtc: string | null =
+      vaulted?.sessionExpiryUtc ?? extractJwtExpiryUtc(this.accessToken);
+    let lastSyncUtc: string | null = null;
     let notes =
-      'Requires SmartAPI Key, Client Code, MPIN, TOTP, and whitelisted static IP per SEBI/exchange rules.';
+      'NOT_CONNECTED — requires SmartAPI API Key, Client Code, PIN & 2FA TOTP, plus registered Static IP for live orders.';
 
-    if (credsPresent && this.accessToken) {
-      const f = await this.getFunds().catch(() => null);
-      if (f) {
-        funds = f.availableFundsInr;
-        marginUsed = f.marginUsedInr;
-        notes = staticIpConfigured
-          ? 'Connected via Angel One SmartAPI with static IP configured.'
-          : 'Connected for read-only inspection; static IP missing for live order placement.';
+    if (!credsPresent) {
+      status = 'CONFIGURATION_REQUIRED';
+    } else if (!this.accessToken && !(this.mpin && this.totpSecret)) {
+      status = 'AUTHENTICATION_REQUIRED';
+      notes =
+        'SmartAPI key & client ID configured; authenticate with daily 6-digit TOTP or session token.';
+    } else {
+      const sessionCheck = await this.validateSession();
+      if (!sessionCheck.valid) {
+        status = sessionCheck.status ?? 'SESSION_EXPIRED';
+        lastError = sessionCheck.reason ?? 'Angel One SmartAPI session expired or unreachable.';
+        notes = lastError;
       } else {
-        status = 'EXPIRED';
-        notes = 'Angel One SmartAPI session expired or unreachable.';
+        try {
+          const f = await this.getFunds();
+          funds = f.availableFundsInr;
+          marginUsed = f.marginUsedInr;
+          availableMargin = f.availableMarginInr ?? f.availableFundsInr;
+          const profile = await this.getAccountProfile();
+          if (profile.clientId) {
+            accountIdentifierMasked = maskAccountId(profile.clientId);
+          }
+          sessionExpiryUtc =
+            sessionCheck.expiresAtUtc ??
+            extractJwtExpiryUtc(this.accessToken) ??
+            computeNextIstResetUtc(5, 30);
+          lastSyncUtc = new Date().toISOString();
+          const liveEnabled = staticIpConfigured && process.env.LIVE_TRADING_ENABLED === 'true';
+          status = liveEnabled ? 'CONNECTED_TRADING' : 'CONNECTED_READ_ONLY';
+          notes = liveEnabled
+            ? 'CONNECTED_TRADING — Connected via Angel One SmartAPI with registered static IP.'
+            : !staticIpConfigured
+              ? 'CONNECTED_READ_ONLY — Connected via Angel One SmartAPI; mandatory static IP not configured for live order placement.'
+              : 'CONNECTED_READ_ONLY — Connected via Angel One SmartAPI (LIVE_TRADING_ENABLED=false kill switch active).';
+        } catch (err) {
+          status = 'CONNECTION_FAILED';
+          lastError = err instanceof Error ? err.message : 'SmartAPI getRMS failed.';
+          notes = lastError;
+        }
       }
-    } else if (credsPresent && !this.accessToken) {
-      status = 'REQUIRES_AUTH';
-      notes = 'SmartAPI credentials configured; awaiting daily TOTP session login.';
     }
 
+    const connected = isBrokerStatusConnected(status);
     return {
       brokerId: 'angel_one',
       displayName: 'Angel One SmartAPI',
       status,
-      apiAccessStatus: credsPresent
-        ? 'SmartAPI Credentials Configured'
-        : 'SmartAPI Credentials & Static IP Required',
-      marketDataPermission: status === 'CONNECTED',
-      executionPermission:
-        status === 'CONNECTED' &&
-        staticIpConfigured &&
-        process.env.LIVE_TRADING_ENABLED === 'true',
+      apiAccessStatus: connected
+        ? 'SmartAPI Verified'
+        : credsPresent
+          ? 'SmartAPI Credentials Present — Session Verification Required'
+          : 'SmartAPI Credentials & Static IP Required',
+      accountIdentifierMasked,
+      marketDataPermission: connected,
+      executionPermission: status === 'CONNECTED_TRADING',
       availableFundsInr: funds,
+      availableMarginInr: availableMargin,
       marginUsedInr: marginUsed,
-      sessionExpiryUtc: null,
-      lastSyncUtc: status === 'CONNECTED' ? new Date().toISOString() : null,
+      sessionExpiryUtc,
+      lastSyncUtc,
       isActiveExecutionBroker: state.activeExecutionBroker === 'angel_one',
       isActiveDataProvider: state.activeMarketDataProvider === 'angel_one',
       isSimulated: false,
       staticIpRequired: true,
       staticIpConfigured,
+      lastError,
       notes,
     };
   }
 
-  async validateSession() {
+  async validateSession(): Promise<{
+    valid: boolean;
+    expiresAtUtc: string | null;
+    status?: BrokerConnectionStatus;
+    reason?: string;
+  }> {
     if (!this.accessToken && this.apiKey && this.clientCode && this.mpin && this.totpSecret) {
       await this.authenticateSession();
     }
     if (!this.accessToken) {
-      return { valid: false, expiresAtUtc: null, reason: 'Angel One SmartAPI session token missing.' };
+      return {
+        valid: false,
+        expiresAtUtc: null,
+        status: this.apiKey ? 'AUTHENTICATION_REQUIRED' : 'CONFIGURATION_REQUIRED',
+        reason: 'Angel One SmartAPI session token missing.',
+      };
     }
     try {
       const res = await this.fetchFn(
@@ -316,15 +480,54 @@ export class AngelOneBrokerAdapter implements IBrokerAdapter {
           signal: AbortSignal.timeout(5000),
         },
       );
+      if (res.status === 429) {
+        return {
+          valid: false,
+          expiresAtUtc: null,
+          status: 'RATE_LIMITED',
+          reason: 'SmartAPI rate limit (429) exceeded; retry shortly.',
+        };
+      }
+      if (res.status === 401 || res.status === 403) {
+        return {
+          valid: false,
+          expiresAtUtc: null,
+          status: 'SESSION_EXPIRED',
+          reason: `SmartAPI session expired or unauthorized (HTTP ${res.status}).`,
+        };
+      }
+      if (!res.ok) {
+        return {
+          valid: false,
+          expiresAtUtc: null,
+          status: 'CONNECTION_FAILED',
+          reason: `SmartAPI getRMS HTTP ${res.status}`,
+        };
+      }
+      const json = (await res.json().catch(() => ({}))) as {
+        status?: boolean;
+        message?: string;
+        errorcode?: string;
+      };
+      if (json.status === false) {
+        const expired = json.errorcode === 'AG8001' || json.errorcode === 'AG8002';
+        return {
+          valid: false,
+          expiresAtUtc: null,
+          status: expired ? 'SESSION_EXPIRED' : 'CONNECTION_FAILED',
+          reason: json.message ?? `SmartAPI getRMS rejected (${json.errorcode ?? 'unknown'})`,
+        };
+      }
       return {
-        valid: res.ok,
-        expiresAtUtc: null,
-        reason: res.ok ? undefined : `SmartAPI getRMS HTTP ${res.status}`,
+        valid: true,
+        expiresAtUtc: extractJwtExpiryUtc(this.accessToken) ?? computeNextIstResetUtc(5, 30),
+        status: 'CONNECTED_READ_ONLY',
       };
     } catch (err) {
       return {
         valid: false,
         expiresAtUtc: null,
+        status: 'CONNECTION_FAILED',
         reason: err instanceof Error ? err.message : 'Network error checking SmartAPI session.',
       };
     }
@@ -332,7 +535,7 @@ export class AngelOneBrokerAdapter implements IBrokerAdapter {
 
   async getFunds() {
     if (!this.accessToken) {
-      return { availableFundsInr: 0, marginUsedInr: 0, isSimulated: false };
+      return { availableFundsInr: 0, availableMarginInr: 0, marginUsedInr: 0, isSimulated: false };
     }
     const res = await this.fetchFn(
       `${ANGEL_ONE_BASE}/rest/secure/angelbroking/user/v1/getRMS`,
@@ -343,10 +546,13 @@ export class AngelOneBrokerAdapter implements IBrokerAdapter {
     );
     if (!res.ok) throw new Error(`SmartAPI getRMS HTTP ${res.status}`);
     const json = (await res.json()) as {
-      data?: { availablecash?: string; utiliseddebits?: string };
+      data?: { availablecash?: string; net?: string; utiliseddebits?: string };
     };
+    const cash = Number(json.data?.availablecash ?? 0);
+    const net = Number(json.data?.net ?? cash);
     return {
-      availableFundsInr: Number(json.data?.availablecash ?? 0),
+      availableFundsInr: cash,
+      availableMarginInr: Number.isFinite(net) ? net : cash,
       marginUsedInr: Number(json.data?.utiliseddebits ?? 0),
       isSimulated: false,
     };
@@ -916,6 +1122,15 @@ export class AngelOneBrokerAdapter implements IBrokerAdapter {
       };
     }
 
+    const angelProduct = ticket.productType === 'MIS' || ticket.productType === 'INTRADAY' ? 'INTRADAY' : 'CARRYFORWARD';
+    const orderType = ticket.orderType;
+    const priceStr =
+      orderType === 'MARKET' || orderType === 'SL-M' ? '0' : String(ticket.limitPrice ?? 0);
+    const triggerStr =
+      orderType === 'SL' || orderType === 'SL-M'
+        ? String(ticket.triggerPrice ?? ticket.stopLoss ?? 0)
+        : '0';
+
     try {
       const res = await this.fetchFn(
         `${ANGEL_ONE_BASE}/rest/secure/angelbroking/order/v1/placeOrder`,
@@ -923,16 +1138,16 @@ export class AngelOneBrokerAdapter implements IBrokerAdapter {
           method: 'POST',
           headers: this.headers(),
           body: JSON.stringify({
-            variety: ticket.orderType === 'SL' || ticket.orderType === 'SL-M' ? 'STOPLOSS' : 'NORMAL',
+            variety: orderType === 'SL' || orderType === 'SL-M' ? 'STOPLOSS' : 'NORMAL',
             tradingsymbol: ticket.tradingSymbol,
             symboltoken: ticket.instrumentToken,
             transactiontype: ticket.side,
             exchange: ticket.exchange,
-            ordertype: ticket.orderType,
-            producttype: 'CARRYFORWARD',
-            duration: 'DAY',
-            price: String(ticket.limitPrice ?? 0),
-            triggerprice: String(ticket.triggerPrice ?? 0),
+            ordertype: orderType,
+            producttype: angelProduct,
+            duration: ticket.validity ?? 'DAY',
+            price: priceStr,
+            triggerprice: triggerStr,
             squareoff: '0',
             stoploss: '0',
             quantity: String(ticket.quantity),
@@ -1055,7 +1270,7 @@ export class AngelOneBrokerAdapter implements IBrokerAdapter {
   }
 
   async reconcileOrder(order: OrderTicket): Promise<BrokerOrderResult> {
-    if (!this.accessToken || !order.brokerOrderId) {
+    if (!this.accessToken) {
       return {
         success: false,
         brokerOrderId: order.brokerOrderId,
@@ -1063,7 +1278,35 @@ export class AngelOneBrokerAdapter implements IBrokerAdapter {
         status: 'UNKNOWN',
         filledQuantity: order.filledQuantity,
         averageFillPrice: order.averageFillPrice,
-        message: 'Cannot reconcile without SmartAPI token and brokerOrderId.',
+        message: 'Cannot reconcile without SmartAPI token.',
+      };
+    }
+
+    if (!order.brokerOrderId) {
+      const book = await this.getOrders().catch(() => []);
+      const found = book.find(
+        (item) =>
+          item.idempotencyKey === order.idempotencyKey || item.orderId === order.orderId,
+      );
+      if (found) {
+        return {
+          success: true,
+          brokerOrderId: found.brokerOrderId,
+          uniqueOrderId: order.idempotencyKey,
+          status: found.status,
+          filledQuantity: found.filledQuantity,
+          averageFillPrice: found.averageFillPrice,
+          message: `Recovered SmartAPI order via getOrderBook: ${found.status}`,
+        };
+      }
+      return {
+        success: false,
+        brokerOrderId: null,
+        uniqueOrderId: order.idempotencyKey,
+        status: 'UNKNOWN',
+        filledQuantity: order.filledQuantity,
+        averageFillPrice: order.averageFillPrice,
+        message: 'Order not found in SmartAPI order book; verify in Angel One before retrying.',
       };
     }
     try {

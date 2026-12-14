@@ -1,5 +1,6 @@
 import {
   BrokerAccountSummary,
+  BrokerConnectionStatus,
   BrokerId,
   Candle,
   IndexSymbol,
@@ -59,8 +60,18 @@ export interface IBrokerAdapter {
   getCapabilities(): BrokerCapabilities;
   getStatus(): Promise<BrokerAccountSummary>;
   getAccountProfile(): Promise<BrokerAccountProfile>;
-  validateSession(): Promise<{ valid: boolean; expiresAtUtc: string | null; reason?: string }>;
-  getFunds(): Promise<{ availableFundsInr: number; marginUsedInr: number; isSimulated: boolean }>;
+  validateSession(): Promise<{
+    valid: boolean;
+    expiresAtUtc: string | null;
+    status?: BrokerConnectionStatus;
+    reason?: string;
+  }>;
+  getFunds(): Promise<{
+    availableFundsInr: number;
+    availableMarginInr?: number;
+    marginUsedInr: number;
+    isSimulated: boolean;
+  }>;
   getInstruments(index: IndexSymbol): Promise<InstrumentMetadata[]>;
   getQuote(index: IndexSymbol): Promise<MarketQuote | null>;
   getCandles(index: IndexSymbol, timeframe: Timeframe, count?: number): Promise<Candle[]>;

@@ -12,6 +12,16 @@ export const ExecutionModeSchema = z.enum([
 export type ExecutionMode = z.infer<typeof ExecutionModeSchema>;
 
 export const BrokerConnectionStatusSchema = z.enum([
+  'NOT_CONNECTED',
+  'CONFIGURATION_REQUIRED',
+  'AUTHENTICATION_REQUIRED',
+  'CONNECTING',
+  'CONNECTED_READ_ONLY',
+  'CONNECTED_TRADING',
+  'SESSION_EXPIRED',
+  'CONNECTION_FAILED',
+  'RATE_LIMITED',
+  // Legacy aliases retained only for backward-compatible test/DB deserialization
   'CONNECTED',
   'DISCONNECTED',
   'EXPIRED',
@@ -26,9 +36,11 @@ export const BrokerAccountSummarySchema = z.object({
   displayName: z.string(),
   status: BrokerConnectionStatusSchema,
   apiAccessStatus: z.string(),
+  accountIdentifierMasked: z.string().nullable().optional(),
   marketDataPermission: z.boolean(),
   executionPermission: z.boolean(),
   availableFundsInr: z.number().nonnegative(),
+  availableMarginInr: z.number().nonnegative().optional(),
   marginUsedInr: z.number().nonnegative(),
   sessionExpiryUtc: z.string().nullable(),
   lastSyncUtc: z.string().nullable(),
@@ -37,6 +49,7 @@ export const BrokerAccountSummarySchema = z.object({
   isSimulated: z.boolean(),
   staticIpRequired: z.boolean(),
   staticIpConfigured: z.boolean(),
+  lastError: z.string().nullable().optional(),
   notes: z.string(),
 });
 export type BrokerAccountSummary = z.infer<typeof BrokerAccountSummarySchema>;
