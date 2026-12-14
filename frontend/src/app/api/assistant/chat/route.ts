@@ -1,16 +1,24 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import {
+  analyseGlobalInstrument,
   generateDemoCandles,
   generateTradingSignal,
   getDemoDailyReport,
   getDemoOptionChain,
   getDemoQuote,
+  getGlobalInstrumentById,
+  getMarketSessionSchedule,
+  searchGlobalInstruments,
   selectBestOptionContract,
 } from '@liquidity-intelligence/strategy-engine';
 import { isDemoModeEnabled } from '@/lib/server/auth';
 import { getBrokerAdapter } from '@/lib/server/brokers/registry';
 import { requireAuthorizedRequest } from '@/lib/server/http';
+import {
+  fetchGlobalCandlesWithFallback,
+  fetchGlobalQuoteWithFallback,
+} from '@/lib/server/marketData/providerRouter';
 import { checkPineSourceFiles, getServerState } from '@/lib/server/store';
 
 const ChatSchema = z.object({
@@ -94,7 +102,87 @@ export async function POST(req: NextRequest) {
     /[\u0900-\u097F]/.test(parsed.data.message) ||
     /\b(kya|hai|kaun|kitna|batao|abhi|nifty|chal|raha|kyun)\b/i.test(msg);
 
-  if (
+  const globalQueryHit = ['btc', 'eth', 'sol', 'nasdaq', 'ndx', 'spx', 's&p', 'xau', 'gold', 'eurusd', 'usdinr', 'aapl', 'nvda', 'tsla']
+    .find((kw) => msg.includes(kw));
+
+  if (msg.includes('markets') && (msg.includes('open') || msg.includes('opening') || msg.includes('session'))) {
+    toolCallsUsed.push('global.sessions()');
+    const regions = ['INDIA', 'USA', 'FOREX', 'COMMODITIES', 'CRYPTO', 'GLOBAL_INDICES'] as const;
+    const scheds = regions.map((r) => getMarketSessionSchedule(r));
+    deterministicReply = [
+      'Global Exchange Session Status (Real-Time DST & Calendar):',
+      ...scheds.map(
+        (s) =>
+          `• ${s.region} (${s.exchange}): ${s.phase} — Local: ${s.localTimeFormatted} | ${s.nextChangeLabel}`,
+      ),
+    ].join('\n');
+    structuredData = { sessions: scheds };
+  } else if (msg.includes('watchlist')) {
+    toolCallsUsed.push('global.watchlistQuotes()');
+    const items = await Promise.all(
+      state.watchlist.slice(0, 6).map(async (w) => {
+        const inst = getGlobalInstrumentById(w.instrumentId);
+        if (!inst) return null;
+        const q = await fetchGlobalQuoteWithFallback(inst);
+        return { inst, q };
+      }),
+    );
+    deterministicReply = [
+      'Global Watchlist Snapshot (Actual Providers Only):',
+      ...items
+        .filter((x): x is NonNullable<typeof x> => Boolean(x))
+        .map(({ inst, q }) =>
+          q.ok && q.quote
+            ? `• ${inst.symbol} (${inst.exchange}): ${q.quote.ltp} ${inst.currency} (${q.quote.changePct}%) [${q.quote.provider}]`
+            : `• ${inst.symbol} (${inst.exchange}): ${q.statusCode} (${q.error ?? 'Provider key required'})`,
+        ),
+    ].join('\n');
+    structuredData = { watchlist: items.filter(Boolean) };
+  } else if (globalQueryHit && !msg.includes('nifty') && !msg.includes('sensex')) {
+    const keywordMap: Record<string, string> = {
+      btc: 'CRYPTO:BTCUSD',
+      eth: 'CRYPTO:ETHUSD',
+      sol: 'CRYPTO:SOLUSD',
+      nasdaq: 'USA:NDX',
+      ndx: 'USA:NDX',
+      spx: 'USA:SPX',
+      's&p': 'USA:SPX',
+      xau: 'CMD:XAUUSD',
+      gold: 'CMD:XAUUSD',
+      eurusd: 'FX:EURUSD',
+      usdinr: 'FX:USDINR',
+      aapl: 'USA:AAPL',
+      nvda: 'USA:NVDA',
+      tsla: 'USA:TSLA',
+    };
+    const instId = keywordMap[globalQueryHit] ?? searchGlobalInstruments(globalQueryHit)[0]?.id ?? 'CRYPTO:BTCUSD';
+    const inst = getGlobalInstrumentById(instId)!;
+    toolCallsUsed.push(`global.quote(${inst.symbol})`, `global.candles(${inst.symbol})`, `global.analyse(${inst.symbol})`);
+    const [qRes, ltfRes, htfRes] = await Promise.all([
+      fetchGlobalQuoteWithFallback(inst),
+      fetchGlobalCandlesWithFallback(inst, '15m', 140),
+      fetchGlobalCandlesWithFallback(inst, '1h', 80),
+    ]);
+    const sched = getMarketSessionSchedule(inst.region);
+    const analysis = analyseGlobalInstrument({
+      instrument: inst,
+      timeframe: '15m',
+      higherTimeframe: '1h',
+      candles: ltfRes.candles,
+      htfCandles: htfRes.candles,
+      providerName: ltfRes.provider,
+      freshness: ltfRes.ok ? ltfRes.freshness : ltfRes.freshness,
+      marketSession: sched.phase,
+    });
+    deterministicReply = [
+      `${inst.symbol} (${inst.exchange}, ${inst.currency}) Global Analysis:`,
+      `• Spot: ${qRes.ok && qRes.quote ? `${qRes.quote.ltp} ${inst.currency} (${qRes.quote.provider})` : `${qRes.statusCode} — ${qRes.error}`}`,
+      `• Direction: ${analysis.direction} | Setup: ${analysis.state} (${analysis.setupLifecycle}) | Session: ${sched.phase}`,
+      `• Entry Condition: ${analysis.entryCondition}`,
+      `• Conflicting / Guards: ${analysis.conflictingIndicators.join(' | ') || 'None'}`,
+    ].join('\n');
+    structuredData = { instrument: inst, quote: qRes.quote ?? null, analysis };
+  } else if (
     msg.includes('both') ||
     msg.includes('scan') ||
     (msg.includes('nifty') && msg.includes('sensex')) ||

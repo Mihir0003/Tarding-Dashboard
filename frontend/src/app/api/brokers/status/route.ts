@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { isTestFixtureMode } from '@/lib/server/auth';
 import {
   evaluateLiveComplianceChecklist,
   getBrokerAdapter,
@@ -15,16 +16,17 @@ export async function GET(req: NextRequest) {
   const growwAdapter = getBrokerAdapter('groww');
   const angelAdapter = getBrokerAdapter('angel_one');
 
+  const includeMock = isTestFixtureMode();
   const [mockStatus, growwStatus, angelStatus, growwCompliance, angelCompliance] =
     await Promise.all([
-      mockAdapter.getStatus(),
+      includeMock ? mockAdapter.getStatus() : Promise.resolve(null),
       growwAdapter.getStatus(),
       angelAdapter.getStatus(),
       evaluateLiveComplianceChecklist({ brokerId: 'groww' }),
       evaluateLiveComplianceChecklist({ brokerId: 'angel_one' }),
     ]);
 
-  state.brokers = [mockStatus, growwStatus, angelStatus];
+  state.brokers = mockStatus ? [mockStatus, growwStatus, angelStatus] : [growwStatus, angelStatus];
 
   return NextResponse.json({
     activeExecutionBroker: state.activeExecutionBroker,
@@ -33,7 +35,7 @@ export async function GET(req: NextRequest) {
     emergencyKillSwitch: state.emergencyKillSwitch,
     brokers: state.brokers,
     capabilities: {
-      mock: mockAdapter.getCapabilities(),
+      ...(includeMock ? { mock: mockAdapter.getCapabilities() } : {}),
       groww: growwAdapter.getCapabilities(),
       angel_one: angelAdapter.getCapabilities(),
     },

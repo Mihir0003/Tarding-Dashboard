@@ -8,18 +8,40 @@ export async function GET(req: NextRequest) {
   if ('error' in auth) return auth.error;
 
   const state = getServerState();
-  const adapter = getBrokerAdapter(state.activeExecutionBroker);
-  const funds = await adapter.getFunds().catch(() => ({
-    availableFundsInr: 0,
-    marginUsedInr: 0,
-    isSimulated: state.activeExecutionBroker === 'mock',
-  }));
+  if (state.activeExecutionBroker === 'mock') {
+    const adapter = getBrokerAdapter('mock');
+    const funds = await adapter.getFunds();
+    return NextResponse.json({
+      brokerId: 'mock',
+      availableFundsInr: funds.availableFundsInr,
+      marginUsedInr: funds.marginUsedInr,
+      allocatedTradingCapitalInr: state.riskSettings.allocatedTradingCapitalInr,
+      isSimulated: true,
+      connected: true,
+    });
+  }
 
+  const adapter = getBrokerAdapter(state.activeExecutionBroker);
+  const session = await adapter.validateSession();
+  if (!session.valid) {
+    return NextResponse.json({
+      brokerId: state.activeExecutionBroker,
+      availableFundsInr: null,
+      marginUsedInr: null,
+      allocatedTradingCapitalInr: state.riskSettings.allocatedTradingCapitalInr,
+      isSimulated: false,
+      connected: false,
+      status: 'NOT_CONNECTED',
+    });
+  }
+  const funds = await adapter.getFunds().catch(() => null);
   return NextResponse.json({
     brokerId: state.activeExecutionBroker,
-    availableFundsInr: funds.availableFundsInr,
-    marginUsedInr: funds.marginUsedInr,
+    availableFundsInr: funds ? funds.availableFundsInr : null,
+    marginUsedInr: funds ? funds.marginUsedInr : null,
     allocatedTradingCapitalInr: state.riskSettings.allocatedTradingCapitalInr,
-    isSimulated: funds.isSimulated,
+    isSimulated: false,
+    connected: Boolean(funds),
+    status: funds ? 'CONNECTED' : 'DATA_UNAVAILABLE',
   });
 }

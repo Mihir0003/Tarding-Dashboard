@@ -16,7 +16,12 @@ export function FreshnessBadge({
     LIVE: 'border-emerald-500/40 bg-emerald-500/15 text-emerald-400',
     DELAYED: 'border-amber-500/40 bg-amber-500/15 text-amber-400',
     HISTORICAL: 'border-cyan-500/40 bg-cyan-500/15 text-cyan-400',
+    MARKET_CLOSED: 'border-slate-500/40 bg-slate-500/15 text-slate-300',
     STALE: 'border-red-500/40 bg-red-500/15 text-red-400',
+    CONNECTING: 'border-cyan-500/40 bg-cyan-500/15 text-cyan-300',
+    DISCONNECTED: 'border-red-500/40 bg-red-500/15 text-red-300',
+    DATA_UNAVAILABLE: 'border-red-500/40 bg-red-500/15 text-red-400',
+    AUTHENTICATION_REQUIRED: 'border-amber-500/40 bg-amber-500/15 text-amber-300',
     DEMO: 'border-cyan-500/40 bg-cyan-500/15 text-cyan-300',
   };
   return (

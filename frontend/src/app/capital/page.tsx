@@ -14,9 +14,14 @@ export default function CapitalManagementPage() {
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    fetch('/api/settings')
-      .then((r) => r.json())
-      .then((d) => setSettings(d.riskSettings));
+    fetch('/api/settings').then(async (r) => {
+      const d = await r.json().catch(() => null);
+      if (r.ok && d?.riskSettings) {
+        setSettings(d.riskSettings);
+      } else {
+        setSavedMsg(d?.error ?? 'Sign in at /login to load saved capital settings.');
+      }
+    });
   }, []);
 
   const calculate = async () => {

@@ -57,6 +57,12 @@ interface HealthSummary {
     phase: string;
     note: string;
   };
+  globalAutoSelection?: {
+    selectedRegion: string;
+  };
+  marketDataProviders?: Array<{
+    status: string;
+  }>;
 }
 
 export function TerminalShell({ children }: { children: React.ReactNode }) {
@@ -129,7 +135,7 @@ export function TerminalShell({ children }: { children: React.ReactNode }) {
                   Liquidity
                 </p>
                 <p className="truncate text-[10px] text-[var(--text-secondary)]">
-                  Intelligence V3
+                  Intelligence V4
                 </p>
               </div>
             </Link>
@@ -198,7 +204,7 @@ export function TerminalShell({ children }: { children: React.ReactNode }) {
             className="relative z-10 flex w-72 max-w-[82vw] flex-col bg-[var(--bg-panel)] border-r border-[var(--border-subtle)] h-full"
           >
             <div className="flex h-14 items-center justify-between border-b border-[var(--border-subtle)] px-4">
-              <span className="text-sm font-bold text-cyan-400">Liquidity Intelligence V3</span>
+              <span className="text-sm font-bold text-cyan-400">Liquidity Intelligence V4</span>
               <button
                 type="button"
                 onClick={() => setMobileOpen(false)}
@@ -246,13 +252,23 @@ export function TerminalShell({ children }: { children: React.ReactNode }) {
               <Menu className="h-5 w-5" />
             </button>
 
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-cyan-500/30 bg-cyan-500/10 px-2.5 py-1 text-[11px] font-semibold text-cyan-400">
-              <span className="h-1.5 w-1.5 rounded-full bg-cyan-400" />
-              {health?.demoMode ? 'DEMO / SIMULATED MODE' : 'AUTHENTICATED'}
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold ${
+                health?.marketDataProviders?.some((p) => p.status === 'CONNECTED')
+                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-400'
+                  : 'border-amber-500/30 bg-amber-500/10 text-amber-400'
+              }`}
+            >
+              <span className="h-1.5 w-1.5 rounded-full bg-current" />
+              {health?.demoMode
+                ? 'TEST FIXTURE MODE'
+                : health?.marketDataProviders?.some((p) => p.status === 'CONNECTED')
+                  ? 'LIVE MARKET DATA'
+                  : 'DATA UNAVAILABLE'}
             </span>
 
             <span className="hidden sm:inline-flex items-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-panel-elevated)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-secondary)]">
-              Session: <strong className="ml-1 text-[var(--text-primary)]">{health?.marketSession?.phase ?? 'CHECK'}</strong>
+              Auto Region: <strong className="ml-1 text-[var(--text-primary)]">{health?.globalAutoSelection?.selectedRegion ?? 'CHECK'}</strong>
             </span>
           </div>
 
@@ -262,7 +278,9 @@ export function TerminalShell({ children }: { children: React.ReactNode }) {
             </span>
 
             <span className="hidden lg:inline-flex items-center rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[11px] font-semibold text-amber-400">
-              {health?.executionMode ?? 'PAPER_TRADING'} • {(health?.activeExecutionBroker ?? 'mock').toUpperCase()}
+              {health?.liveTradingEnabled
+                ? `${health.executionMode} · ${health.activeExecutionBroker.toUpperCase()}`
+                : 'ANALYSIS ONLY · BROKER NOT CONNECTED'}
             </span>
 
             {health?.emergencyKillSwitch && (

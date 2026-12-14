@@ -9,6 +9,13 @@ export interface IndicatorSnapshot {
   ema21: (number | null)[];
   ema50: (number | null)[];
   ema200: (number | null)[];
+  sma20: (number | null)[];
+  bollinger: {
+    upper: (number | null)[];
+    middle: (number | null)[];
+    lower: (number | null)[];
+  };
+  supertrend: (number | null)[];
   vwap: (number | null)[];
   vwapAvailable: boolean;
   rsi14: (number | null)[];
@@ -46,6 +53,61 @@ export function computeEMA(values: number[], period: number): (number | null)[] 
     result[i] = Number(prevEma.toFixed(2));
   }
   return result;
+}
+
+export function computeSMA(values: number[], period: number): (number | null)[] {
+  if (period <= 0 || values.length === 0) return values.map(() => null);
+  const res: (number | null)[] = new Array(values.length).fill(null);
+  let sum = 0;
+  for (let i = 0; i < values.length; i++) {
+    sum += values[i];
+    if (i >= period) sum -= values[i - period];
+    if (i >= period - 1) res[i] = Number((sum / period).toFixed(4));
+  }
+  return res;
+}
+
+export function computeBollingerBands(values: number[], period = 20, mult = 2) {
+  const middle = computeSMA(values, period);
+  const upper: (number | null)[] = new Array(values.length).fill(null);
+  const lower: (number | null)[] = new Array(values.length).fill(null);
+  for (let i = period - 1; i < values.length; i++) {
+    const mid = middle[i];
+    if (mid === null) continue;
+    let variance = 0;
+    for (let j = i - period + 1; j <= i; j++) {
+      variance += (values[j] - mid) ** 2;
+    }
+    const sd = Math.sqrt(variance / period);
+    upper[i] = Number((mid + mult * sd).toFixed(4));
+    lower[i] = Number((mid - mult * sd).toFixed(4));
+  }
+  return { upper, middle, lower };
+}
+
+export function computeSupertrend(
+  candles: Candle[],
+  atrSeries: (number | null)[],
+  multiplier = 3,
+): (number | null)[] {
+  const res: (number | null)[] = new Array(candles.length).fill(null);
+  let prevTrend = 0;
+  for (let i = 0; i < candles.length; i++) {
+    const atr = atrSeries[i];
+    if (atr === null) continue;
+    const mid = (candles[i].high + candles[i].low) / 2;
+    const upper = mid + multiplier * atr;
+    const lower = mid - multiplier * atr;
+    if (i === 0 || prevTrend === 0) {
+      prevTrend = candles[i].close >= mid ? lower : upper;
+    } else if (candles[i].close > prevTrend) {
+      prevTrend = Math.max(lower, prevTrend <= candles[i].close ? prevTrend : lower);
+    } else {
+      prevTrend = Math.min(upper, prevTrend >= candles[i].close ? prevTrend : upper);
+    }
+    res[i] = Number(prevTrend.toFixed(4));
+  }
+  return res;
 }
 
 function getIstDateKey(epochSec: number): string {
@@ -387,9 +449,12 @@ export function computeIndicatorSnapshot(
   const ema21 = computeEMA(closes, 21);
   const ema50 = computeEMA(closes, 50);
   const ema200 = computeEMA(closes, 200);
+  const sma20 = computeSMA(closes, 20);
+  const bollinger = computeBollingerBands(closes, 20, 2);
   const vwapRes = computeVWAP(closedCandles);
   const rsi14 = computeRSI(closes, 14);
   const atr14 = computeATR(closedCandles, 14);
+  const supertrend = computeSupertrend(closedCandles, atr14, 3);
   const macd = computeMACD(closes);
   const adx14 = computeADX(closedCandles, 14);
   const { pdh, pdl, prevDayStartTime } = computePDHPDL(closedCandles);
@@ -480,6 +545,9 @@ export function computeIndicatorSnapshot(
     ema21,
     ema50,
     ema200,
+    sma20,
+    bollinger,
+    supertrend,
     vwap: vwapRes.values,
     vwapAvailable: vwapRes.available,
     rsi14,

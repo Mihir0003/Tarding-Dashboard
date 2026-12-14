@@ -12,9 +12,14 @@ export default function TradeJournalPage() {
   useEffect(() => {
     fetch(
       `/api/trades/history?strategy=${encodeURIComponent(strategyFilter)}&executionMode=${encodeURIComponent(modeFilter)}`,
-    )
-      .then((r) => r.json())
-      .then((d) => setEntries(d.entries ?? []));
+    ).then(async (r) => {
+      if (!r.ok) {
+        setEntries([]);
+        return;
+      }
+      const d = await r.json().catch(() => null);
+      setEntries(Array.isArray(d?.entries) ? d.entries : []);
+    });
   }, [strategyFilter, modeFilter]);
 
   const csvCell = (val: unknown) => {

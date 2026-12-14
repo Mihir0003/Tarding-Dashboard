@@ -3,12 +3,54 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel
 
 from app.core.config import BackendSettings
 from app.services.session_manager import evaluate_market_session
 from app.services.stream_session_worker import PersistentStreamSessionWorker
+
+
+def evaluate_global_sessions(ref_utc: Optional[datetime] = None) -> Dict[str, Any]:
+    """
+    Computes multi-market exchange session states accounting for US Daylight Saving Time (America/New_York),
+    India IST (Asia/Kolkata), 24/5 FX, and 24/7 Crypto.
+    """
+    now_utc = ref_utc or datetime.now(timezone.utc)
+    if now_utc.tzinfo is None:
+        now_utc = now_utc.replace(tzinfo=timezone.utc)
+
+    ist_dt = now_utc.astimezone(ZoneInfo("Asia/Kolkata"))
+    ny_dt = now_utc.astimezone(ZoneInfo("America/New_York"))
+    india_sess = evaluate_market_session(ist_dt)
+
+    ny_mins = ny_dt.hour * 60 + ny_dt.minute
+    us_weekend = ny_dt.weekday() >= 5
+    us_open = (not us_weekend) and (9 * 60 + 30 <= ny_mins < 16 * 60)
+    us_dst = bool(ny_dt.dst() and ny_dt.dst().total_seconds() != 0)
+
+    dow_utc = now_utc.weekday()  # Mon=0 .. Sun=6
+    fx_closed = (dow_utc == 5) or (dow_utc == 6 and now_utc.hour < 22) or (dow_utc == 4 and now_utc.hour >= 22)
+
+    return {
+        "timestamp_utc": now_utc.isoformat().replace("+00:00", "Z"),
+        "INDIA": india_sess.model_dump(),
+        "USA": {
+            "phase": "OPEN" if us_open else "CLOSED",
+            "is_open": us_open,
+            "is_dst_active": us_dst,
+            "local_time": ny_dt.strftime("%Y-%m-%d %H:%M:%S %Z"),
+        },
+        "FOREX": {
+            "phase": "CLOSED" if fx_closed else "OPEN",
+            "is_open": not fx_closed,
+        },
+        "CRYPTO": {
+            "phase": "OPEN",
+            "is_open": True,
+        },
+    }
 
 
 class DailyReportSnapshot(BaseModel):
@@ -41,6 +83,7 @@ class MonitorStatusSnapshot(BaseModel):
     open_positions_count: int
     daily_reports_count: int
     latest_daily_report: Optional[DailyReportSnapshot] = None
+    global_sessions: Optional[Dict[str, Any]] = None
 
 
 class ContinuousMarketMonitor:
@@ -182,6 +225,7 @@ class ContinuousMarketMonitor:
             open_positions_count=snap.open_positions_monitored,
             daily_reports_count=len(self.daily_reports),
             latest_daily_report=self.daily_reports[0] if self.daily_reports else None,
+            global_sessions=evaluate_global_sessions(),
         )
 
     async def _loop(self) -> None:

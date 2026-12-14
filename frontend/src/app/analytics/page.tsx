@@ -6,11 +6,17 @@ import { Panel } from '@/components/StatusBadges';
 
 export default function PerformanceAnalyticsPage() {
   const [report, setReport] = useState<DailyReport | null>(null);
+  const [authError, setAuthError] = useState<string | null>(null);
 
   useEffect(() => {
-    fetch('/api/reports/daily')
-      .then((r) => r.json())
-      .then((d) => setReport(d));
+    fetch('/api/reports/daily').then(async (r) => {
+      const d = await r.json().catch(() => null);
+      if (r.ok && d && Array.isArray(d.breakdownByStrategy)) {
+        setReport(d);
+      } else {
+        setAuthError(d?.error ?? 'Sign in at /login to view analytics and reports.');
+      }
+    });
   }, []);
 
   return (
@@ -21,6 +27,12 @@ export default function PerformanceAnalyticsPage() {
           Separated reporting across Technical, YouTube Stream, Hybrid, Paper Trading, and Live Broker ledgers.
         </p>
       </div>
+
+      {authError && !report && (
+        <Panel title="Authentication Required">
+          <p className="text-xs text-amber-400">{authError}</p>
+        </Panel>
+      )}
 
       {report && (
         <div className="space-y-4">

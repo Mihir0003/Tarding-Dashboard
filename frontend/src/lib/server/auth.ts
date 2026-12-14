@@ -11,18 +11,28 @@ export interface SessionUser {
   expiresAt: number;
 }
 
+const globalForAuth = globalThis as unknown as { __liEphemeralAuthSecret?: string };
+
+export function isAuthSecretConfigured(): boolean {
+  const configured = process.env.APP_AUTH_SECRET;
+  return Boolean(configured && configured.length >= 16);
+}
+
 function getAuthSecret(): string {
   const configured = process.env.APP_AUTH_SECRET;
   if (configured && configured.length >= 16) return configured;
-  if (process.env.NODE_ENV === 'production' && !isDemoModeEnabled()) {
-    throw new Error('APP_AUTH_SECRET (>=16 chars) must be configured in production when Demo Mode is disabled.');
+  if (!globalForAuth.__liEphemeralAuthSecret) {
+    globalForAuth.__liEphemeralAuthSecret = crypto.randomBytes(32).toString('hex');
   }
-  // Ephemeral fallback strictly for local/demo mode when APP_AUTH_SECRET is unset
-  return 'demo-local-only-non-production-secret-key';
+  return globalForAuth.__liEphemeralAuthSecret;
 }
 
 export function isDemoModeEnabled(): boolean {
-  return process.env.NEXT_PUBLIC_DEMO_MODE !== 'false';
+  return process.env.NEXT_PUBLIC_DEMO_MODE === 'true';
+}
+
+export function isTestFixtureMode(): boolean {
+  return process.env.NODE_ENV === 'test' || isDemoModeEnabled();
 }
 
 export function isLiveTradingKillSwitchActive(): boolean {
@@ -69,10 +79,10 @@ export async function getServerSession(): Promise<SessionUser | null> {
   const verified = verifySessionToken(raw);
   if (verified) return verified;
 
-  if (isDemoModeEnabled()) {
+  if (isTestFixtureMode()) {
     return {
-      userId: 'demo-single-user',
-      email: process.env.APP_SINGLE_USER_EMAIL ?? 'demo@liquidity-intelligence.local',
+      userId: process.env.NODE_ENV === 'test' ? 'test-single-user' : 'demo-single-user',
+      email: process.env.APP_SINGLE_USER_EMAIL ?? 'trader@liquidity-intelligence.local',
       mode: 'demo',
       issuedAt: Date.now(),
       expiresAt: Date.now() + 24 * 60 * 60 * 1000,

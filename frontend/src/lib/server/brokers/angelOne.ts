@@ -430,9 +430,11 @@ export class AngelOneBrokerAdapter implements IBrokerAdapter {
       '15m': 'FIFTEEN_MINUTE',
       '30m': 'THIRTY_MINUTE',
       '1h': 'ONE_HOUR',
+      '2h': null,
       '4h': null,
       '1d': 'ONE_DAY',
       '1w': null,
+      '1M': null,
     };
     const angelInterval = intervalMap[timeframe] ?? 'FIVE_MINUTE';
     const exchange = index === 'SENSEX' ? 'BSE' : 'NSE';

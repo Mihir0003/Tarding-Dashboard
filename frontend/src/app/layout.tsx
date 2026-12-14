@@ -3,9 +3,9 @@ import './globals.css';
 import { TerminalShell } from '@/components/TerminalShell';
 
 export const metadata: Metadata = {
-  title: 'Liquidity Intelligence V3 | Personal AI F&O Terminal',
+  title: 'Liquidity Intelligence V4 | Global AI Trading Terminal',
   description:
-    'Personal AI-powered multi-broker Indian F&O trading platform for NIFTY 50 and SENSEX.',
+    'Global AI-powered multi-market trading terminal covering Indian F&O, US equities, Forex, Commodities, and Crypto.',
 };
 
 export default function RootLayout({

@@ -7,12 +7,26 @@ import { FreshnessBadge, LoadingSkeleton, Panel } from '@/components/StatusBadge
 export default function OptionChainPage() {
   const [index, setIndex] = useState<IndexSymbol>('NIFTY 50');
   const [snapshot, setSnapshot] = useState<OptionChainSnapshot | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     setSnapshot(null);
+    setErrorMsg(null);
+    setLoading(true);
     fetch(`/api/market/option-chain?index=${encodeURIComponent(index)}`)
-      .then((r) => r.json())
-      .then((d) => setSnapshot(d));
+      .then(async (r) => {
+        const d = await r.json().catch(() => null);
+        if (r.ok && d && Array.isArray(d.rows)) {
+          setSnapshot(d);
+        } else {
+          setErrorMsg(
+            d?.error ??
+              'Live option chain DATA_UNAVAILABLE. Configure Groww or Angel One credentials.',
+          );
+        }
+      })
+      .finally(() => setLoading(false));
   }, [index]);
 
   return (
@@ -93,8 +107,15 @@ export default function OptionChainPage() {
             </table>
           </div>
         </Panel>
-      ) : (
+      ) : loading ? (
         <LoadingSkeleton rows={6} />
+      ) : (
+        <Panel title="Option Chain DATA_UNAVAILABLE">
+          <p className="text-xs text-amber-400 font-semibold">DATA_UNAVAILABLE / AUTHENTICATION_REQUIRED</p>
+          <p className="mt-1 text-xs text-[var(--text-secondary)]">
+            {errorMsg ?? 'Authorized Angel One / Groww credentials required for live NIFTY & SENSEX option chains. Synthetic option chains are disabled in production.'}
+          </p>
+        </Panel>
       )}
     </div>
   );

@@ -4,11 +4,13 @@ import {
   BrokerAccountSummary,
   BrokerId,
   CapitalRiskSettings,
+  ChartDrawing,
   CombinedStrategySettings,
   ExecutionMode,
   ExtractedInstruction,
   IndicatorConfig,
   IndexSymbol,
+  MarketRegion,
   OrderTicket,
   PositionRecord,
   StreamSessionConfig,
@@ -16,6 +18,7 @@ import {
   StrategyMode,
   TradeJournalEntry,
   TranscriptEvent,
+  WatchlistItemConfig,
 } from '@liquidity-intelligence/shared-types';
 import {
   DEFAULT_RISK_SETTINGS,
@@ -26,6 +29,7 @@ import {
   getDemoPositions,
   getDemoTranscriptEvents,
 } from '@liquidity-intelligence/strategy-engine';
+import { isTestFixtureMode } from './auth';
 import {
   getServerSupabaseConfig,
   readDurableSnapshot,
@@ -57,6 +61,12 @@ export interface ServerState {
   executionMode: ExecutionMode;
   strategyMode: StrategyMode;
   selectedIndex: IndexSymbol;
+  selectedMarketRegion: MarketRegion;
+  autoMarketSwitching: boolean;
+  selectedGlobalInstrumentId: string;
+  marketPriorityOrder: Exclude<MarketRegion, 'AUTO'>[];
+  watchlist: WatchlistItemConfig[];
+  drawings: ChartDrawing[];
   emergencyKillSwitch: boolean;
   riskSettings: CapitalRiskSettings;
   strategySettings: CombinedStrategySettings;
@@ -78,22 +88,90 @@ export interface ServerState {
   auditLogs: AuditLogItem[];
 }
 
-function createInitialState(): ServerState {
-  const demoEvents = getDemoTranscriptEvents('demo-session-1');
-  const demoInstructions = demoEvents.map((evt) =>
-    extractStructuredInstruction(evt, {
-      defaultIndex: 'NIFTY 50',
-      referenceTimeUtc: '2026-12-14T04:30:00.000Z',
-      maxStaleSeconds: 3600,
-    }),
-  );
+export const DEFAULT_GLOBAL_WATCHLIST: WatchlistItemConfig[] = [
+  { instrumentId: 'CRYPTO:BTCUSD', group: 'CRYPTO', favorite: true, order: 1 },
+  { instrumentId: 'CRYPTO:ETHUSD', group: 'CRYPTO', favorite: true, order: 2 },
+  { instrumentId: 'CRYPTO:SOLUSD', group: 'CRYPTO', favorite: false, order: 3 },
+  { instrumentId: 'INDIA:NIFTY50', group: 'INDIA', favorite: true, order: 4 },
+  { instrumentId: 'INDIA:SENSEX', group: 'INDIA', favorite: false, order: 5 },
+  { instrumentId: 'INDIA:RELIANCE', group: 'INDIA', favorite: false, order: 6 },
+  { instrumentId: 'USA:SPX', group: 'USA', favorite: true, order: 7 },
+  { instrumentId: 'USA:NDX', group: 'USA', favorite: true, order: 8 },
+  { instrumentId: 'USA:AAPL', group: 'USA', favorite: false, order: 9 },
+  { instrumentId: 'USA:NVDA', group: 'USA', favorite: false, order: 10 },
+  { instrumentId: 'FX:EURUSD', group: 'FOREX', favorite: true, order: 11 },
+  { instrumentId: 'FX:USDINR', group: 'FOREX', favorite: true, order: 12 },
+  { instrumentId: 'CMD:XAUUSD', group: 'COMMODITIES', favorite: true, order: 13 },
+  { instrumentId: 'MCX:GOLD', group: 'COMMODITIES', favorite: false, order: 14 },
+  { instrumentId: 'GLOBAL:GIFTNIFTY', group: 'GLOBAL_INDICES', favorite: false, order: 15 },
+];
+
+function createProductionBrokers(): BrokerAccountSummary[] {
+  return [
+    {
+      brokerId: 'groww',
+      displayName: 'Groww Trading API',
+      status: 'DISCONNECTED',
+      apiAccessStatus: 'NOT_CONNECTED',
+      marketDataPermission: false,
+      executionPermission: false,
+      availableFundsInr: 0,
+      marginUsedInr: 0,
+      sessionExpiryUtc: null,
+      lastSyncUtc: null,
+      isActiveExecutionBroker: false,
+      isActiveDataProvider: false,
+      isSimulated: false,
+      staticIpRequired: true,
+      staticIpConfigured: Boolean(process.env.GROWW_STATIC_IP),
+      notes: 'NOT_CONNECTED — configure official Groww API key/token on the server.',
+    },
+    {
+      brokerId: 'angel_one',
+      displayName: 'Angel One SmartAPI',
+      status: 'DISCONNECTED',
+      apiAccessStatus: 'NOT_CONNECTED',
+      marketDataPermission: false,
+      executionPermission: false,
+      availableFundsInr: 0,
+      marginUsedInr: 0,
+      sessionExpiryUtc: null,
+      lastSyncUtc: null,
+      isActiveExecutionBroker: false,
+      isActiveDataProvider: true,
+      isSimulated: false,
+      staticIpRequired: true,
+      staticIpConfigured: Boolean(process.env.ANGEL_ONE_STATIC_IP),
+      notes: 'NOT_CONNECTED — configure SmartAPI key, client code, MPIN, TOTP, and static IP.',
+    },
+  ];
+}
+
+function createInitialState(forceFixture = false): ServerState {
+  const useFixtures = forceFixture || isTestFixtureMode();
+  const demoEvents = useFixtures ? getDemoTranscriptEvents('demo-session-1') : [];
+  const demoInstructions = useFixtures
+    ? demoEvents.map((evt) =>
+        extractStructuredInstruction(evt, {
+          defaultIndex: 'NIFTY 50',
+          referenceTimeUtc: '2026-12-14T04:30:00.000Z',
+          maxStaleSeconds: 3600,
+        }),
+      )
+    : [];
 
   return {
-    activeExecutionBroker: 'mock',
-    activeMarketDataProvider: 'mock',
-    executionMode: 'PAPER_TRADING',
-    strategyMode: 'hybrid',
+    activeExecutionBroker: useFixtures ? 'mock' : 'groww',
+    activeMarketDataProvider: useFixtures ? 'mock' : 'angel_one',
+    executionMode: useFixtures ? 'PAPER_TRADING' : 'MONITOR_ONLY',
+    strategyMode: useFixtures ? 'hybrid' : 'technical_combined',
     selectedIndex: 'NIFTY 50',
+    selectedMarketRegion: 'AUTO',
+    autoMarketSwitching: true,
+    selectedGlobalInstrumentId: 'CRYPTO:BTCUSD',
+    marketPriorityOrder: ['INDIA', 'USA', 'FOREX', 'COMMODITIES', 'CRYPTO'],
+    watchlist: [...DEFAULT_GLOBAL_WATCHLIST],
+    drawings: [],
     emergencyKillSwitch: false,
     riskSettings: { ...DEFAULT_RISK_SETTINGS },
     strategySettings: {
@@ -131,21 +209,21 @@ function createInitialState(): ServerState {
       oiFilter: true,
       ivFilter: false,
     },
-    brokers: getDemoBrokers('mock'),
-    paperOrders: getDemoOrders(),
-    paperPositions: getDemoPositions(),
-    liveOrders: [], // Strictly isolated from paper/demo orders
-    livePositions: [], // Strictly isolated from paper/demo positions
-    journal: getDemoJournalEntries(),
+    brokers: useFixtures ? getDemoBrokers('mock') : createProductionBrokers(),
+    paperOrders: useFixtures ? getDemoOrders() : [],
+    paperPositions: useFixtures ? getDemoPositions() : [],
+    liveOrders: [], // Strictly isolated from paper orders
+    livePositions: [], // Strictly isolated from paper positions
+    journal: useFixtures ? getDemoJournalEntries() : [],
     streamState: 'IDLE',
     streamConfig: {
       youtubeUrl: '',
-      providerType: 'SIMULATED_STREAM_EVENTS',
+      providerType: useFixtures ? 'SIMULATED_STREAM_EVENTS' : 'MANUAL_TRANSCRIPT',
       indices: ['NIFTY 50'],
-      brokerId: 'mock',
+      brokerId: useFixtures ? 'mock' : 'groww',
       allocatedCapitalInr: 100000,
       strategyMode: 'hybrid',
-      executionMode: 'PAPER_TRADING',
+      executionMode: useFixtures ? 'PAPER_TRADING' : 'MONITOR_ONLY',
       monitoringStartIst: '09:15',
       monitoringEndIst: '15:30',
     },
@@ -153,14 +231,16 @@ function createInitialState(): ServerState {
     extractedInstructions: demoInstructions,
     streamExecutions: [],
     seenStreamInstructionKeys: new Set(),
-    seenIdempotencyKeys: new Set(['idem-demo-101']),
+    seenIdempotencyKeys: useFixtures ? new Set(['idem-demo-101']) : new Set(),
     seenWebhookIds: new Set(),
     auditLogs: [
       {
         id: 'audit-init',
         timestampUtc: new Date().toISOString(),
         category: 'SYSTEM',
-        message: 'Initialized server state in Demo / Paper-Trading safe mode (LIVE_TRADING_ENABLED=false).',
+        message: useFixtures
+          ? 'Initialized test fixture state (LIVE_TRADING_ENABLED=false).'
+          : 'Initialized production terminal in live-data-only mode (no synthetic market data, LIVE_TRADING_ENABLED=false).',
         actor: 'system',
       },
     ],
@@ -191,6 +271,17 @@ export function getServerState(): ServerState {
         base.emergencyKillSwitch = saved.emergencyKillSwitch;
       }
       if (saved.riskSettings) base.riskSettings = saved.riskSettings as CapitalRiskSettings;
+      if (typeof saved.selectedMarketRegion === 'string') {
+        base.selectedMarketRegion = saved.selectedMarketRegion as MarketRegion;
+      }
+      if (typeof saved.autoMarketSwitching === 'boolean') {
+        base.autoMarketSwitching = saved.autoMarketSwitching;
+      }
+      if (typeof saved.selectedGlobalInstrumentId === 'string') {
+        base.selectedGlobalInstrumentId = saved.selectedGlobalInstrumentId;
+      }
+      if (Array.isArray(saved.watchlist)) base.watchlist = saved.watchlist as WatchlistItemConfig[];
+      if (Array.isArray(saved.drawings)) base.drawings = saved.drawings as ChartDrawing[];
       if (Array.isArray(saved.paperOrders)) base.paperOrders = saved.paperOrders as OrderTicket[];
       if (Array.isArray(saved.paperPositions)) base.paperPositions = saved.paperPositions as PositionRecord[];
       if (Array.isArray(saved.liveOrders)) base.liveOrders = saved.liveOrders as OrderTicket[];
@@ -216,6 +307,11 @@ export function persistServerState(): void {
       strategyMode: state.strategyMode,
       emergencyKillSwitch: state.emergencyKillSwitch,
       riskSettings: state.riskSettings,
+      selectedMarketRegion: state.selectedMarketRegion,
+      autoMarketSwitching: state.autoMarketSwitching,
+      selectedGlobalInstrumentId: state.selectedGlobalInstrumentId,
+      watchlist: state.watchlist,
+      drawings: state.drawings,
       paperOrders: state.paperOrders,
       paperPositions: state.paperPositions,
       liveOrders: state.liveOrders,
@@ -228,7 +324,7 @@ export function persistServerState(): void {
 }
 
 export function resetDemoState(): ServerState {
-  globalForStore.__liServerState = createInitialState();
+  globalForStore.__liServerState = createInitialState(true);
   persistServerState();
   return globalForStore.__liServerState;
 }

@@ -1,6 +1,14 @@
 import { NextResponse } from 'next/server';
-import { getPineStrategyRequirements } from '@liquidity-intelligence/strategy-engine';
-import { isDemoModeEnabled, isLiveTradingKillSwitchActive } from '@/lib/server/auth';
+import {
+  getPineStrategyRequirements,
+  selectAutoGlobalMarket,
+} from '@liquidity-intelligence/strategy-engine';
+import {
+  isAuthSecretConfigured,
+  isDemoModeEnabled,
+  isLiveTradingKillSwitchActive,
+} from '@/lib/server/auth';
+import { getAllMarketDataProviderHealth } from '@/lib/server/marketData/providerRouter';
 import { getIndianMarketSessionInfo } from '@/lib/server/marketSession';
 import { checkPineSourceFiles, getServerState } from '@/lib/server/store';
 
@@ -9,6 +17,11 @@ export async function GET() {
   const pineFiles = checkPineSourceFiles();
   const pineStatus = getPineStrategyRequirements(pineFiles);
   const sessionInfo = getIndianMarketSessionInfo();
+  const { providers, availabilityByRegion } = await getAllMarketDataProviderHealth();
+  const globalAuto = selectAutoGlobalMarket({
+    priorityOrder: state.marketPriorityOrder,
+    providerAvailableByRegion: availabilityByRegion,
+  });
 
   let backendStatus: 'REACHABLE' | 'UNCONFIGURED_OR_OFFLINE' = 'UNCONFIGURED_OR_OFFLINE';
   const backendUrl = process.env.NEXT_PUBLIC_API_BASE_URL;
@@ -31,6 +44,7 @@ export async function GET() {
     status: 'OK',
     timestampUtc: new Date().toISOString(),
     demoMode: isDemoModeEnabled(),
+    authSecretConfigured: isAuthSecretConfigured(),
     liveTradingEnabled: !isLiveTradingKillSwitchActive(),
     emergencyKillSwitch: state.emergencyKillSwitch,
     activeExecutionBroker: state.activeExecutionBroker,
@@ -38,11 +52,14 @@ export async function GET() {
     executionMode: state.executionMode,
     streamState: state.streamState,
     marketSession: sessionInfo,
+    globalAutoSelection: globalAuto,
+    marketDataProviders: providers,
     backendService: backendStatus,
     pineStrategies: pineStatus,
     supabaseConfigured: Boolean(
       process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY,
     ),
     aiConfigured: Boolean(process.env.AI_PROVIDER_API_KEY),
+    youtubeApiConfigured: Boolean(process.env.YOUTUBE_API_KEY),
   });
 }

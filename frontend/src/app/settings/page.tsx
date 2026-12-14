@@ -16,14 +16,17 @@ export default function SettingsPage() {
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    fetch('/api/settings')
-      .then((r) => r.json())
-      .then((d) => {
-        setExecutionMode(d.executionMode);
-        setStrategyMode(d.strategyMode);
-        setIndicators(d.indicators);
-        setLiveEnvEnabled(Boolean(d.liveTradingEnvEnabled));
-      });
+    fetch('/api/settings').then(async (r) => {
+      const d = await r.json().catch(() => null);
+      if (!r.ok || !d) {
+        setStatusMsg(d?.error ?? 'Sign in at /login to load or update platform settings.');
+        return;
+      }
+      if (d.executionMode) setExecutionMode(d.executionMode);
+      if (d.strategyMode) setStrategyMode(d.strategyMode);
+      if (d.indicators) setIndicators(d.indicators);
+      setLiveEnvEnabled(Boolean(d.liveTradingEnvEnabled));
+    });
   }, []);
 
   const save = async () => {

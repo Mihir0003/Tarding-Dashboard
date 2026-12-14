@@ -7,4 +7,7 @@ export * from './streamExtractor.js';
 export * from './streamPaperTrader.js';
 export * from './signalEngine.js';
 export * from './backtester.js';
+export * from './globalInstruments.js';
+export * from './globalSessions.js';
+export * from './globalAnalysis.js';
 export * from './demoData.js';

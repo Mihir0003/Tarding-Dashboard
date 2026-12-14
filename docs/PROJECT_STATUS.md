@@ -1,17 +1,16 @@
-# Project Status — Liquidity Intelligence V3
+# Project Status — Liquidity Intelligence V4
 
+**Upgrade**: Liquidity Intelligence V4 – Global AI Trading Terminal
 **Repository**: `https://github.com/Mihir0003/Tarding-Dashboard.git` (`main`)
-**Default Safe Mode**: Demo / Paper Trading (`NEXT_PUBLIC_DEMO_MODE=true`, `LIVE_TRADING_ENABLED=false`)
+**Production Defaults**: `NEXT_PUBLIC_DEMO_MODE=false`, `LIVE_TRADING_ENABLED=false`
 
-| Phase | Milestone | Status | Notes |
-|---|---|---|---|
-| Phase 1 | Monorepo, 16 UI pages, auth, dark/light theme, charts, mock providers | **Completed** | `56/56` Next.js build routes, `4/4` Playwright E2E |
-| Phase 2 | Strategy engine, MTF aggregation, indicators, guards, parity scaffolding | **Completed** (Pine files pending) | `24/24` strategy Vitest; `liquidity-hunter.pine` & `htf-sweep-cisd.pine` requested from user |
-| Phase 3 | Capital/risk engine, option-chain selector, paper trading, backtesting | **Completed** | Charge step-down lot sizing, naked short prevention |
-| Phase 4 | YouTube embed, URL/broadcast inspector, Hindi/English/Hinglish extraction, visual frame check | **Completed** | `youtube-nocookie` embed + `/api/stream/inspect` + `/api/stream/visual-frame` |
-| Phase 5 | Supabase schema (`25` tables + RLS + atomic RPC), durable snapshot, AI tool assistant | **Completed** (Remote DB pending keys) | Server-side REST persistence + atomic local snapshot checkpoint |
-| Phase 6 | Groww & Angel One adapters, capability flags, UI button gating, live-fail-closed | **Implemented** (Credentials pending) | Official endpoints + `BrokerCapabilities` + `503 DATA_UNAVAILABLE` live guard |
-| Phase 7 | Persistent FastAPI `ContinuousMarketMonitor`, heartbeat, reconciliation | **Completed** | Async IST session loop + disk recovery (`11/11` Pytest) |
-| Phase 8 | Controlled live order execution (`LIVE_TRADING_ENABLED=false`) | **Locked by Design** | Order concurrency mutex + approval hash + 10-point compliance checklist |
-| Phase 9 | GitHub CI, Vercel config, Render Blueprint (`render.yaml`) | **CI Working / Cloud Auth Blocked** | TLS fixed with `NODE_EXTRA_CA_CERTS="/etc/ssl/cert.pem"`; awaiting `vercel login` & Render approval |
-| Phase 10 | Security hardening, Phase 2 integration tests, updated docs | **Completed** | `10/10` frontend Vitest, `24/24` strategy Vitest, `11/11` Pytest, `4/4` E2E |
+| Component | Status | Notes |
+|---|---|---|
+| Core Production Purity & `DATA_UNAVAILABLE` Guards | **WORKING** | Removed default synthetic feed & ₹1,00,000 MockBroker balance from production startup |
+| Cryptocurrency Public Feeds (Coinbase / Kraken / Binance) | **WORKING** | Live 24/7 BTC/ETH/SOL/XRP feeds without paid keys |
+| Global Instruments, Auto-Switch & DST Exchange Calendars | **WORKING** | India, USA (EDT/EST DST + 2026 holidays), FX (24/5), Commodities (Spot vs MCX), Crypto (24/7), Global Indices |
+| Advanced Charts, Watchlist & Persistent Drawings | **WORKING** | Candles/Bars/Line/Area, SMA/Bollinger/Supertrend/EMA/VWAP/Volume, RSI/MACD readout, persisted price lines |
+| Global US / FX / Commodities / India Broker Feeds | **AUTHENTICATION_REQUIRED** / **DATA_PROVIDER_REQUIRED** | Official adapters implemented; awaiting server API keys (`TWELVE_DATA_API_KEY`, `FINNHUB_API_KEY`, Groww, Angel One) |
+| Original Pine Script Strategy Parity | **BLOCKED** | Awaiting `strategies/pine/liquidity-hunter.pine` & `htf-sweep-cisd.pine` |
+| Persistent FastAPI Global Monitor | **WORKING** (Local) / **BLOCKED** (Render) | `evaluate_global_sessions` + `ContinuousMarketMonitor` verified (`12/12` Pytest); Render deploy awaits approval |
+| Verification Suite & GitHub CI | **WORKING** | `28/28` strategy Vitest, `14/14` frontend Vitest, `12/12` Pytest, `62/62` Next.js build, `4/4` Playwright E2E |

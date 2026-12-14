@@ -22,9 +22,11 @@ export const TimeframeSchema = z.enum([
   '15m',
   '30m',
   '1h',
+  '2h',
   '4h',
   '1d',
   '1w',
+  '1M',
 ]);
 export type Timeframe = z.infer<typeof TimeframeSchema>;
 
@@ -32,7 +34,12 @@ export const DataFreshnessStatusSchema = z.enum([
   'LIVE',
   'DELAYED',
   'HISTORICAL',
+  'MARKET_CLOSED',
   'STALE',
+  'CONNECTING',
+  'DISCONNECTED',
+  'DATA_UNAVAILABLE',
+  'AUTHENTICATION_REQUIRED',
   'DEMO',
 ]);
 export type DataFreshnessStatus = z.infer<typeof DataFreshnessStatusSchema>;
@@ -41,6 +48,7 @@ export const MarketSessionPhaseSchema = z.enum([
   'PRE_MARKET',
   'OPEN',
   'LATE_SESSION_RESTRICTED',
+  'AFTER_HOURS',
   'CLOSED',
   'HOLIDAY',
 ]);

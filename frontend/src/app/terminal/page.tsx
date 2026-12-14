@@ -33,22 +33,34 @@ export default function TradingTerminalPage() {
   const [previewTicket, setPreviewTicket] = useState<OrderTicket | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
 
+  const [dataError, setDataError] = useState<string | null>(null);
+
   useEffect(() => {
+    setDataError(null);
     Promise.all([
-      fetch(`/api/market/candles?index=${encodeURIComponent(index)}&timeframe=${timeframe}`).then((r) => r.json()),
-      fetch(`/api/market/option-chain?index=${encodeURIComponent(index)}`).then((r) => r.json()),
+      fetch(`/api/market/candles?index=${encodeURIComponent(index)}&timeframe=${timeframe}`),
+      fetch(`/api/market/option-chain?index=${encodeURIComponent(index)}`),
       fetch('/api/strategy/analyse', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ index, timeframe }),
-      }).then((r) => r.json()),
-    ]).then(([cData, ocData, aData]) => {
-      setCandles(cData.candles ?? []);
+      }),
+    ]).then(async ([cRes, ocRes, aRes]) => {
+      const cData = await cRes.json().catch(() => ({}));
+      const ocData = await ocRes.json().catch(() => ({}));
+      const aData = await aRes.json().catch(() => ({}));
+      setCandles(Array.isArray(cData.candles) ? cData.candles : []);
       setChartIndicators(cData.indicators ?? null);
-      setChain(ocData);
+      if (ocRes.ok && Array.isArray(ocData?.rows)) {
+        setChain(ocData);
+        const atmRow = ocData.rows.find((r: { strike: number }) => r.strike === ocData.atmStrike);
+        setSelectedContract(atmRow?.ce ?? null);
+      } else {
+        setChain(null);
+        setSelectedContract(null);
+        setDataError(ocData?.error ?? cData?.error ?? 'Indian F&O feed DATA_UNAVAILABLE (broker credentials required).');
+      }
       setSignal(aData.signal ?? null);
-      const atmRow = ocData?.rows?.find((r: { strike: number }) => r.strike === ocData.atmStrike);
-      setSelectedContract(atmRow?.ce ?? null);
     });
   }, [index, timeframe]);
 
@@ -144,8 +156,19 @@ export default function TradingTerminalPage() {
         <Panel
           className="xl:col-span-2"
           title={`${index} (${timeframe})`}
-          right={chain && <FreshnessBadge freshness={chain.freshness} isSimulated={chain.isSimulated} />}
+          right={
+            chain ? (
+              <FreshnessBadge freshness={chain.freshness} isSimulated={chain.isSimulated} />
+            ) : (
+              <FreshnessBadge freshness="DATA_UNAVAILABLE" />
+            )
+          }
         >
+          {dataError && (
+            <div className="mb-3 rounded-lg border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs text-amber-200">
+              {dataError}
+            </div>
+          )}
           <CandlestickChart
             candles={candles}
             indicators={chartIndicators ?? undefined}

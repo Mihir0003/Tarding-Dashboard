@@ -12,9 +12,11 @@ export const TIMEFRAME_SECONDS_MAP: Record<Timeframe, number> = {
   '15m': 900,
   '30m': 1800,
   '1h': 3600,
+  '2h': 7200,
   '4h': 14400,
   '1d': 86400,
   '1w': 604800,
+  '1M': 2592000,
 };
 
 export function getDefaultHigherTimeframe(ltf: Timeframe): Timeframe {
@@ -29,11 +31,14 @@ export function getDefaultHigherTimeframe(ltf: Timeframe): Timeframe {
     case '30m':
       return '4h';
     case '1h':
+    case '2h':
       return '1d';
     case '4h':
     case '1d':
     case '1w':
       return '1w';
+    case '1M':
+      return '1M';
   }
 }
 

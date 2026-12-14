@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 
 from app.core.config import BackendSettings
 from app.main import app
-from app.services.market_monitor import ContinuousMarketMonitor
+from app.services.market_monitor import ContinuousMarketMonitor, evaluate_global_sessions
 from app.services.stream_session_worker import PersistentStreamSessionWorker
 
 IST_TZ = timezone(timedelta(hours=5, minutes=30))
@@ -78,3 +78,15 @@ def test_monitor_http_endpoints():
     res_reports = client.get("/api/reports/daily")
     assert res_reports.status_code == 200
     assert len(res_reports.json()["reports"]) >= 1
+
+
+def test_global_session_dst_and_crypto_availability():
+    summer = evaluate_global_sessions(datetime(2026, 7, 15, 15, 0, 0, tzinfo=timezone.utc))
+    assert summer["USA"]["is_dst_active"] is True
+    assert summer["USA"]["is_open"] is True
+    assert summer["CRYPTO"]["is_open"] is True
+
+    winter = evaluate_global_sessions(datetime(2026, 12, 15, 15, 0, 0, tzinfo=timezone.utc))
+    assert winter["USA"]["is_dst_active"] is False
+    assert winter["USA"]["is_open"] is True
+

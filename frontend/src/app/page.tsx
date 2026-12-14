@@ -1,245 +1,393 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import {
   BrokerAccountSummary,
   Candle,
-  GlobalMarketItem,
-  IndexSymbol,
-  MarketQuote,
-  OrderTicket,
-  PositionRecord,
-  StrategyMode,
+  ChartDrawing,
+  DataFreshnessStatus,
+  GlobalInstrument,
+  GlobalQuote,
+  GlobalSignalAnalysis,
+  MarketRegion,
+  MarketSessionSchedule,
   Timeframe,
-  TradingSignal,
 } from '@liquidity-intelligence/shared-types';
-import { CandlestickChart, OverlayVisibility } from '@/components/CandlestickChart';
+import {
+  CandlestickChart,
+  IndicatorSeriesProps,
+  OverlayVisibility,
+} from '@/components/CandlestickChart';
 import {
   DirectionBadge,
   FreshnessBadge,
   LoadingSkeleton,
   Panel,
-  SignalBadge,
 } from '@/components/StatusBadges';
 
-const TIMEFRAMES: Timeframe[] = ['1m', '3m', '5m', '15m', '30m', '1h', '4h', '1d', '1w'];
+const TIMEFRAMES: Timeframe[] = [
+  '1m',
+  '3m',
+  '5m',
+  '15m',
+  '30m',
+  '1h',
+  '2h',
+  '4h',
+  '1d',
+  '1w',
+  '1M',
+];
+
+const REGIONS: MarketRegion[] = [
+  'AUTO',
+  'INDIA',
+  'USA',
+  'FOREX',
+  'COMMODITIES',
+  'CRYPTO',
+  'GLOBAL_INDICES',
+];
+
+interface WatchlistQuoteRow {
+  watchlistItem: { instrumentId: string; group: string; favorite: boolean; order: number };
+  instrument: GlobalInstrument;
+  session: MarketSessionSchedule;
+  ok: boolean;
+  statusCode: string;
+  quote: GlobalQuote | null;
+  error: string | null;
+}
 
 export default function DashboardPage() {
-  const [selectedIndex, setSelectedIndex] = useState<IndexSymbol>('NIFTY 50');
-  const [scanBoth, setScanBoth] = useState(false);
-  const [timeframe, setTimeframe] = useState<Timeframe>('5m');
-  const [strategyMode, setStrategyMode] = useState<StrategyMode>('hybrid');
+  const [region, setRegion] = useState<MarketRegion>('AUTO');
+  const [autoSwitch, setAutoSwitch] = useState(true);
+  const [autoReason, setAutoReason] = useState<string>('');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [instruments, setInstruments] = useState<GlobalInstrument[]>([]);
+  const [selectedInstrumentId, setSelectedInstrumentId] = useState<string>('CRYPTO:BTCUSD');
+  const [timeframe, setTimeframe] = useState<Timeframe>('15m');
+
+  const [instrumentMeta, setInstrumentMeta] = useState<GlobalInstrument | null>(null);
+  const [session, setSession] = useState<MarketSessionSchedule | null>(null);
+  const [quote, setQuote] = useState<GlobalQuote | null>(null);
+  const [quoteFreshness, setQuoteFreshness] = useState<DataFreshnessStatus>('CONNECTING');
+  const [quoteError, setQuoteError] = useState<string | null>(null);
+
   const [candles, setCandles] = useState<Candle[]>([]);
-  const [indicators, setIndicators] = useState<{
-    ema9: (number | null)[];
-    ema21: (number | null)[];
-    ema50: (number | null)[];
-    vwap: (number | null)[];
-    vwapAvailable: boolean;
-    overlays: never[];
-  } | null>(null);
-  const [quotes, setQuotes] = useState<MarketQuote[]>([]);
-  const [globalItems, setGlobalItems] = useState<GlobalMarketItem[]>([]);
-  const [signals, setSignals] = useState<TradingSignal[]>([]);
+  const [indicators, setIndicators] = useState<IndicatorSeriesProps | undefined>(undefined);
+  const [drawings, setDrawings] = useState<ChartDrawing[]>([]);
+  const [candleProvider, setCandleProvider] = useState<string>('Connecting...');
+  const [candleError, setCandleError] = useState<string | null>(null);
+
+  const [analysis, setAnalysis] = useState<GlobalSignalAnalysis | null>(null);
+  const [watchlistRows, setWatchlistRows] = useState<WatchlistQuoteRow[]>([]);
+  const [watchlistOpen, setWatchlistOpen] = useState(true);
   const [brokers, setBrokers] = useState<BrokerAccountSummary[]>([]);
-  const [activeBroker, setActiveBroker] = useState<string>('mock');
-  const [funds, setFunds] = useState<{ availableFundsInr: number; allocatedTradingCapitalInr: number } | null>(null);
-  const [positions, setPositions] = useState<PositionRecord[]>([]);
-  const [orders, setOrders] = useState<OrderTicket[]>([]);
-  const [streamStatus, setStreamStatus] = useState<string>('IDLE');
-  const [healthOk, setHealthOk] = useState<boolean>(true);
-  const [loading, setLoading] = useState<boolean>(true);
+  const [loading, setLoading] = useState(true);
+
+  const [drawingPrice, setDrawingPrice] = useState('');
+  const [drawingKind, setDrawingKind] = useState<ChartDrawing['kind']>('HORIZONTAL');
+  const [drawingLabel, setDrawingLabel] = useState('');
+
   const [overlaysVisible, setOverlaysVisible] = useState<OverlayVisibility>({
     ema9: true,
     ema21: true,
     ema50: false,
-    vwap: true,
+    sma20: false,
+    bollinger: false,
+    supertrend: false,
+    vwap: false,
+    volume: true,
     levels: true,
     sweepsCisd: true,
     blocksFvg: true,
   });
 
-  const loadDashboard = useCallback(async () => {
+  // Load initial instrument catalog & auto-selection
+  useEffect(() => {
+    fetch(`/api/global/instruments?region=${region}&q=${encodeURIComponent(searchQuery)}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (!d) return;
+        setInstruments(d.instruments ?? []);
+        if (d.autoSelection) {
+          setAutoReason(d.autoSelection.reason);
+          if (region === 'AUTO' && autoSwitch && d.autoSelection.selectedInstrumentId) {
+            setSelectedInstrumentId(d.autoSelection.selectedInstrumentId);
+          }
+        }
+      })
+      .catch(() => {});
+  }, [region, searchQuery, autoSwitch]);
+
+  const loadMarketView = useCallback(async () => {
     setLoading(true);
     try {
-      const [qRes, cRes, sRes, bRes, fRes, pRes, oRes, stRes, hRes] = await Promise.all([
-        fetch(`/api/market/quote?index=BOTH&global=true`),
-        fetch(`/api/market/candles?index=${encodeURIComponent(selectedIndex)}&timeframe=${timeframe}`),
+      const [qRes, cRes, aRes, wRes, bRes] = await Promise.all([
+        fetch(`/api/global/quote?instrumentId=${encodeURIComponent(selectedInstrumentId)}`),
         fetch(
-          `/api/strategy/signals?index=${scanBoth ? 'BOTH' : encodeURIComponent(selectedIndex)}&timeframe=${timeframe}&strategyMode=${strategyMode}`,
+          `/api/global/candles?instrumentId=${encodeURIComponent(selectedInstrumentId)}&timeframe=${timeframe}`,
         ),
+        fetch('/api/global/analyse', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            instrumentId: selectedInstrumentId,
+            timeframe,
+            higherTimeframe: timeframe === '1h' || timeframe === '4h' || timeframe === '1d' ? '1d' : '1h',
+          }),
+        }),
+        fetch('/api/global/quote?watchlist=true'),
         fetch('/api/brokers/status'),
-        fetch('/api/brokers/funds'),
-        fetch('/api/brokers/positions'),
-        fetch('/api/orders/status'),
-        fetch('/api/stream/status'),
-        fetch('/api/health'),
       ]);
 
-      if (qRes.ok) {
-        const qData = await qRes.json();
-        setQuotes(qData.quotes ?? []);
-        setGlobalItems(qData.globalIntelligence ?? []);
+      const qJson = await qRes.json().catch(() => null);
+      if (qJson) {
+        setInstrumentMeta(qJson.instrument ?? null);
+        setSession(qJson.session ?? null);
+        setQuote(qJson.quote ?? null);
+        setQuoteFreshness(
+          qJson.quote?.freshness ??
+            qJson.freshness ??
+            (qRes.ok ? 'LIVE' : 'DATA_UNAVAILABLE'),
+        );
+        setQuoteError(qRes.ok ? null : qJson.error ?? 'DATA_UNAVAILABLE');
       }
-      if (cRes.ok) {
-        const cData = await cRes.json();
-        setCandles(cData.candles ?? []);
-        setIndicators(cData.indicators ?? null);
+
+      const cJson = await cRes.json().catch(() => null);
+      if (cJson) {
+        setCandles(cJson.candles ?? []);
+        setIndicators(cJson.indicators ?? undefined);
+        setDrawings(cJson.drawings ?? []);
+        setCandleProvider(cJson.provider ?? 'None');
+        setCandleError(cRes.ok ? null : cJson.error ?? 'DATA_UNAVAILABLE');
       }
-      if (sRes.ok) {
-        const sData = await sRes.json();
-        setSignals(sData.signals ?? []);
+
+      if (aRes.ok) {
+        const aJson = await aRes.json();
+        setAnalysis(aJson.analysis ?? null);
+      }
+      if (wRes.ok) {
+        const wJson = await wRes.json();
+        setWatchlistRows(wJson.items ?? []);
       }
       if (bRes.ok) {
-        const bData = await bRes.json();
-        setBrokers(bData.brokers ?? []);
-        setActiveBroker(bData.activeExecutionBroker ?? 'mock');
-      }
-      if (fRes.ok) setFunds(await fRes.json());
-      if (pRes.ok) {
-        const pData = await pRes.json();
-        setPositions(pData.positions ?? []);
-      }
-      if (oRes.ok) {
-        const oData = await oRes.json();
-        setOrders(oData.orders ?? []);
-      }
-      if (stRes.ok) {
-        const stData = await stRes.json();
-        setStreamStatus(stData.streamState ?? 'IDLE');
-      }
-      if (hRes.ok) {
-        const hData = await hRes.json();
-        setHealthOk(hData.status === 'OK');
+        const bJson = await bRes.json();
+        setBrokers(bJson.brokers ?? []);
       }
     } finally {
       setLoading(false);
     }
-  }, [selectedIndex, scanBoth, timeframe, strategyMode]);
+  }, [selectedInstrumentId, timeframe]);
 
   useEffect(() => {
-    loadDashboard();
-  }, [loadDashboard]);
+    loadMarketView();
+  }, [loadMarketView]);
 
-  const activeQuote = quotes.find((q) => q.symbol === selectedIndex) ?? quotes[0];
-  const primarySignal = signals[0];
-  const vixItem = globalItems.find((g) => g.id === 'indiavix');
-  const totalUnrealized = positions.reduce((s, p) => s + p.unrealizedPnlInr, 0);
-  const totalRealized = positions.reduce((s, p) => s + p.realizedPnlInr, 0);
+  const filteredWatchlist = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return watchlistRows;
+    return watchlistRows.filter(
+      (r) =>
+        r.instrument.symbol.toLowerCase().includes(q) ||
+        r.instrument.name.toLowerCase().includes(q),
+    );
+  }, [watchlistRows, searchQuery]);
+
+  const handleSelectInstrument = (id: string, targetRegion?: MarketRegion) => {
+    if (targetRegion && targetRegion !== 'AUTO') {
+      setAutoSwitch(false);
+      setRegion(targetRegion);
+    } else {
+      setAutoSwitch(false);
+    }
+    setSelectedInstrumentId(id);
+  };
+
+  const handleAddDrawing = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const p = Number(drawingPrice);
+    if (!Number.isFinite(p) || p <= 0) return;
+    const res = await fetch('/api/global/watchlist', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        addDrawing: {
+          id: `drw-${Date.now()}`,
+          instrumentId: selectedInstrumentId,
+          timeframe,
+          kind: drawingKind,
+          label: drawingLabel.trim() || `${drawingKind} ${p}`,
+          price: p,
+          color:
+            drawingKind === 'STOP_LOSS'
+              ? '#ef4444'
+              : drawingKind === 'TARGET'
+                ? '#10b981'
+                : '#06b6d4',
+          createdAtUtc: new Date().toISOString(),
+        },
+      }),
+    });
+    if (res.ok) {
+      setDrawingPrice('');
+      setDrawingLabel('');
+      await loadMarketView();
+    }
+  };
+
+  const handleClearDrawings = async () => {
+    await fetch('/api/global/watchlist', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clearDrawingsFor: { instrumentId: selectedInstrumentId, timeframe },
+      }),
+    });
+    await loadMarketView();
+  };
+
+  const handleToggleFavorite = async (id: string) => {
+    await fetch('/api/global/watchlist', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ toggleFavoriteInstrumentId: id }),
+    });
+    await loadMarketView();
+  };
 
   return (
     <div className="space-y-4">
-      {/* Top Control Strip */}
-      <div className="terminal-panel rounded-xl p-3 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel-elevated)] p-0.5">
-            {(['NIFTY 50', 'SENSEX'] as IndexSymbol[]).map((idx) => (
+      {/* Global Market Switcher & Search Header */}
+      <div className="terminal-panel rounded-xl p-3 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {REGIONS.map((r) => (
               <button
-                key={idx}
+                key={r}
                 type="button"
                 onClick={() => {
-                  setSelectedIndex(idx);
-                  setScanBoth(false);
+                  setRegion(r);
+                  if (r === 'AUTO') setAutoSwitch(true);
+                  else setAutoSwitch(false);
                 }}
-                className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
-                  selectedIndex === idx && !scanBoth
-                    ? 'bg-cyan-500/20 text-cyan-300'
-                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                className={`rounded-lg border px-2.5 py-1 text-xs font-semibold ${
+                  region === r
+                    ? 'border-cyan-500/40 bg-cyan-500/20 text-cyan-300'
+                    : 'border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                 }`}
               >
-                {idx}
+                {r.replace('_', ' ')}
               </button>
             ))}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search global symbols (BTC, NIFTY, AAPL, EURUSD, XAUUSD)..."
+              className="w-64 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel-elevated)] px-2.5 py-1.5 text-xs"
+            />
+            <select
+              aria-label="Global Instrument Selector"
+              value={selectedInstrumentId}
+              onChange={(e) => handleSelectInstrument(e.target.value)}
+              className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel-elevated)] px-2.5 py-1.5 text-xs font-semibold"
+            >
+              {instruments.map((inst) => (
+                <option key={inst.id} value={inst.id}>
+                  {inst.symbol} · {inst.exchange} ({inst.currency})
+                </option>
+              ))}
+            </select>
             <button
               type="button"
-              onClick={() => setScanBoth((s) => !s)}
-              className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
-                scanBoth
-                  ? 'bg-cyan-500/20 text-cyan-300'
-                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-              }`}
+              onClick={loadMarketView}
+              className="rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-3 py-1.5 text-xs font-semibold text-cyan-300"
             >
-              Scan Both
+              Refresh Feed
             </button>
           </div>
-
-          <select
-            aria-label="Strategy mode"
-            value={strategyMode}
-            onChange={(e) => setStrategyMode(e.target.value as StrategyMode)}
-            className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel-elevated)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
-          >
-            <option value="hybrid">Hybrid Strategy</option>
-            <option value="technical_combined">Combined Technical</option>
-            <option value="youtube_stream">YouTube Stream Strategy</option>
-            <option value="technical_liquidity_hunter">Liquidity Hunter (Pine Guarded)</option>
-            <option value="technical_htf_cisd">HTF Sweep CISD (Pine Guarded)</option>
-          </select>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          <span className="text-[var(--text-secondary)]">Active Broker:</span>
-          <select
-            aria-label="Active execution broker"
-            value={activeBroker}
-            onChange={(e) => {
-              const next = e.target.value;
-              fetch('/api/brokers/connect', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ brokerId: next, setAsActiveExecution: true }),
-              }).then(() => loadDashboard());
-            }}
-            className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel-elevated)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
-          >
-            {brokers.map((b) => (
-              <option key={b.brokerId} value={b.brokerId}>
-                {b.displayName} ({b.status})
-              </option>
-            ))}
-          </select>
-        </div>
+        {autoReason && region === 'AUTO' && (
+          <p className="text-[11px] text-cyan-300/90">
+            <strong>Auto-Switch Policy:</strong> {autoReason}
+          </p>
+        )}
       </div>
 
-      {/* KPI Summary Strip */}
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      {/* Truthful Instrument Quote Banner */}
+      <div className="grid grid-cols-1 gap-3 lg:grid-cols-4">
         <Panel
-          title={activeQuote?.symbol ?? selectedIndex}
-          subtitle={`${activeQuote?.sourceLabel ?? 'Demo Feed'}`}
-          right={
-            activeQuote && (
-              <FreshnessBadge
-                freshness={activeQuote.freshness}
-                isSimulated={activeQuote.isSimulated}
-              />
-            )
+          className="lg:col-span-2"
+          title={
+            instrumentMeta
+              ? `${instrumentMeta.symbol} — ${instrumentMeta.name}`
+              : selectedInstrumentId
           }
+          subtitle={
+            instrumentMeta
+              ? `${instrumentMeta.exchange} · ${instrumentMeta.assetClass} · Currency: ${instrumentMeta.currency}`
+              : 'Loading metadata'
+          }
+          right={<FreshnessBadge freshness={quoteFreshness} />}
         >
-          {activeQuote ? (
-            <div className="space-y-1.5">
-              <div className="flex items-baseline justify-between">
-                <span className="text-2xl font-bold tabular-nums">
-                  {activeQuote.ltp.toLocaleString('en-IN')}
-                </span>
-                <span
-                  className={`text-sm font-semibold tabular-nums ${
-                    activeQuote.change >= 0 ? 'text-emerald-400' : 'text-red-400'
-                  }`}
-                >
-                  {activeQuote.change >= 0 ? '+' : ''}
-                  {activeQuote.change} ({activeQuote.changePct}%)
-                </span>
+          {quote ? (
+            <div className="flex flex-wrap items-baseline justify-between gap-4">
+              <div>
+                <div className="font-mono text-2xl font-bold tabular-nums">
+                  {quote.ltp.toLocaleString('en-US', { maximumFractionDigits: 4 })}{' '}
+                  <span className="text-sm font-normal text-[var(--text-secondary)]">
+                    {quote.currency}
+                  </span>
+                </div>
+                <p className="text-[11px] text-[var(--text-secondary)]">
+                  Provider: {quote.provider} ({quote.isDelayed ? 'Delayed' : 'Real-Time'}) ·{' '}
+                  {quote.timestampUtc.slice(11, 19)} UTC
+                </p>
               </div>
-              <div className="grid grid-cols-4 gap-1 text-[11px] text-[var(--text-secondary)] tabular-nums">
-                <span>O: {activeQuote.open}</span>
-                <span>H: {activeQuote.high}</span>
-                <span>L: {activeQuote.low}</span>
-                <span>C: {activeQuote.close}</span>
+              <div className="text-right font-mono text-xs tabular-nums">
+                <div className={quote.change >= 0 ? 'font-bold text-emerald-400' : 'font-bold text-red-400'}>
+                  {quote.change >= 0 ? '+' : ''}
+                  {quote.change} ({quote.changePct}%)
+                </div>
+                <div className="text-[var(--text-secondary)]">
+                  H {quote.high} / L {quote.low}
+                </div>
               </div>
-              <p className="text-[10px] text-[var(--text-muted)]">
-                Updated: {activeQuote.timestampUtc.slice(11, 19)} UTC
+            </div>
+          ) : (
+            <div className="space-y-1 text-xs">
+              <div className="font-bold text-amber-400">{quoteFreshness}</div>
+              <p className="text-[var(--text-secondary)]">
+                {quoteError ?? 'No authorized provider currently connected for this instrument. Synthetic fallback is disabled.'}
               </p>
+            </div>
+          )}
+        </Panel>
+
+        <Panel
+          title="Exchange Session & Calendar"
+          subtitle={session ? `${session.exchange} · ${session.timezone}` : 'Checking schedule'}
+        >
+          {session ? (
+            <div className="space-y-1 text-xs">
+              <div className="flex items-center justify-between">
+                <span>Status</span>
+                <strong className={session.isOpen ? 'text-emerald-400' : 'text-amber-400'}>
+                  {session.phase}
+                </strong>
+              </div>
+              <div className="flex items-center justify-between">
+                <span>Local / IST</span>
+                <span className="font-mono">{session.localTimeFormatted}</span>
+              </div>
+              <p className="text-[11px] text-[var(--text-secondary)]">{session.nextChangeLabel}</p>
             </div>
           ) : (
             <LoadingSkeleton rows={2} />
@@ -247,95 +395,36 @@ export default function DashboardPage() {
         </Panel>
 
         <Panel
-          title="Market Bias & India VIX"
-          subtitle="Closed-candle structure"
-          right={primarySignal && <DirectionBadge direction={primarySignal.marketDirection} />}
+          title="Broker Execution & Safety"
+          subtitle="Independent from Market Data Feed"
+          right={<Link href="/brokers" className="text-xs text-cyan-400 hover:underline">Manage</Link>}
         >
-          <div className="space-y-2 text-xs">
-            <div className="flex items-center justify-between">
-              <span className="text-[var(--text-secondary)]">HTF Bias (1h)</span>
-              {primarySignal ? (
-                <DirectionBadge direction={primarySignal.higherTimeframeBias} />
-              ) : (
-                <span>—</span>
-              )}
-            </div>
-            <div className="flex items-center justify-between">
-              <span className="text-[var(--text-secondary)]">India VIX</span>
-              <span className="font-mono font-semibold text-cyan-300">
-                {vixItem?.value ?? '13.65'} ({vixItem?.change ?? 'DEMO'})
-              </span>
-            </div>
-            <div className="flex items-center justify-between">
-              <span className="text-[var(--text-secondary)]">Stream Monitor</span>
-              <span className="font-semibold text-amber-400">{streamStatus}</span>
-            </div>
+          <div className="space-y-1.5 text-xs">
+            {brokers.length === 0 ? (
+              <p className="text-amber-400 font-semibold">NOT_CONNECTED (Analysis Only)</p>
+            ) : (
+              brokers.map((b) => (
+                <div key={b.brokerId} className="flex items-center justify-between">
+                  <span>{b.displayName}</span>
+                  <span className={b.status === 'CONNECTED' ? 'text-emerald-400 font-bold' : 'text-amber-400 font-bold'}>
+                    {b.status === 'CONNECTED' ? `₹${b.availableFundsInr.toLocaleString('en-IN')}` : 'NOT_CONNECTED'}
+                  </span>
+                </div>
+              ))
+            )}
+            <p className="text-[10px] text-[var(--text-muted)]">
+              Real-money execution locked (`LIVE_TRADING_ENABLED=false`). Unsupported global assets remain Analysis Only.
+            </p>
           </div>
-        </Panel>
-
-        <Panel title="Capital & Daily P&L" subtitle="Isolated paper/broker ledger">
-          <div className="space-y-1.5 text-xs tabular-nums">
-            <div className="flex items-center justify-between">
-              <span className="text-[var(--text-secondary)]">Available Funds</span>
-              <span className="font-semibold">
-                ₹{(funds?.availableFundsInr ?? 0).toLocaleString('en-IN')}
-              </span>
-            </div>
-            <div className="flex items-center justify-between">
-              <span className="text-[var(--text-secondary)]">Unrealized P&L</span>
-              <span
-                className={`font-semibold ${
-                  totalUnrealized >= 0 ? 'text-emerald-400' : 'text-red-400'
-                }`}
-              >
-                ₹{totalUnrealized.toFixed(2)}
-              </span>
-            </div>
-            <div className="flex items-center justify-between">
-              <span className="text-[var(--text-secondary)]">Realized P&L</span>
-              <span
-                className={`font-semibold ${
-                  totalRealized >= 0 ? 'text-emerald-400' : 'text-red-400'
-                }`}
-              >
-                ₹{totalRealized.toFixed(2)}
-              </span>
-            </div>
-          </div>
-        </Panel>
-
-        <Panel
-          title="Current Signal"
-          subtitle="Rule-based confluence"
-          right={primarySignal && <SignalBadge state={primarySignal.state} />}
-        >
-          {primarySignal ? (
-            <div className="space-y-1.5 text-xs">
-              <p className="line-clamp-2 text-[var(--text-secondary)]">
-                {primarySignal.entryCondition}
-              </p>
-              <div className="flex items-center justify-between pt-1">
-                <span className="text-[var(--text-muted)]">Confluence Score</span>
-                <span className="font-mono font-bold text-cyan-400">
-                  {primarySignal.confluenceScore.score}/100
-                </span>
-              </div>
-              <p className="text-[10px] text-[var(--text-muted)]">
-                Rule-based score only, not win probability.
-              </p>
-            </div>
-          ) : (
-            <LoadingSkeleton rows={2} />
-          )}
         </Panel>
       </div>
 
-      {/* Main Chart + Signal Detail */}
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
+      {/* Main Chart + Collapsible Global Watchlist */}
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
         <Panel
-          className="xl:col-span-2"
-          title={`${selectedIndex} • ${timeframe} Chart`}
-          subtitle="TradingView Lightweight Charts"
+          className={watchlistOpen ? 'xl:col-span-8' : 'xl:col-span-12'}
+          title={`${instrumentMeta?.symbol ?? selectedInstrumentId} (${timeframe})`}
+          subtitle={`Data Source: ${candleProvider}`}
           right={
             <div className="flex flex-wrap items-center gap-1">
               {TIMEFRAMES.map((tf) => (
@@ -343,7 +432,7 @@ export default function DashboardPage() {
                   key={tf}
                   type="button"
                   onClick={() => setTimeframe(tf)}
-                  className={`rounded px-2 py-1 text-[11px] font-mono font-semibold ${
+                  className={`rounded px-2 py-1 text-[11px] font-semibold ${
                     timeframe === tf
                       ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
                       : 'text-[var(--text-secondary)] hover:bg-slate-500/10'
@@ -352,254 +441,235 @@ export default function DashboardPage() {
                   {tf}
                 </button>
               ))}
+              <button
+                type="button"
+                onClick={() => setWatchlistOpen((v) => !v)}
+                className="ml-1 rounded border border-[var(--border-subtle)] px-2 py-1 text-[11px] text-[var(--text-secondary)]"
+              >
+                {watchlistOpen ? 'Hide Watchlist' : 'Show Watchlist'}
+              </button>
             </div>
           }
         >
-          <div className="mb-2 flex flex-wrap gap-2 text-[11px]">
+          <div className="mb-2.5 flex flex-wrap gap-1.5 text-[11px]">
             {(
               [
                 ['ema9', 'EMA 9'],
                 ['ema21', 'EMA 21'],
                 ['ema50', 'EMA 50'],
+                ['sma20', 'SMA 20'],
+                ['bollinger', 'Bollinger'],
+                ['supertrend', 'Supertrend'],
                 ['vwap', 'VWAP'],
-                ['levels', 'Pivots / PDH-PDL / ORB'],
-                ['sweepsCisd', 'Sweeps / CISD'],
-                ['blocksFvg', 'OB / Breaker / FVG / IFVG'],
+                ['volume', 'Volume'],
+                ['levels', 'Structure'],
               ] as const
-            ).map(([key, label]) => (
-              <label key={key} className="inline-flex items-center gap-1.5 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={Boolean(overlaysVisible[key])}
-                  onChange={(e) =>
-                    setOverlaysVisible((prev) => ({ ...prev, [key]: e.target.checked }))
-                  }
-                  className="accent-cyan-400"
-                />
-                <span>{label}</span>
-              </label>
+            ).map(([k, label]) => (
+              <button
+                key={k}
+                type="button"
+                onClick={() => setOverlaysVisible((prev) => ({ ...prev, [k]: !prev[k] }))}
+                className={`rounded border px-2 py-0.5 ${
+                  overlaysVisible[k]
+                    ? 'border-cyan-500/40 bg-cyan-500/15 text-cyan-300'
+                    : 'border-[var(--border-subtle)] text-[var(--text-secondary)]'
+                }`}
+              >
+                {label}
+              </button>
             ))}
           </div>
 
           {loading && candles.length === 0 ? (
             <LoadingSkeleton rows={6} />
+          ) : candles.length === 0 ? (
+            <div className="flex min-h-[320px] flex-col items-center justify-center rounded-lg border border-dashed border-[var(--border-subtle)] p-6 text-center text-xs">
+              <p className="font-bold text-amber-400">DATA_UNAVAILABLE</p>
+              <p className="mt-1 max-w-md text-[var(--text-secondary)]">
+                {candleError ?? 'No authorized candle provider available for this asset. Switch to Crypto (BTCUSD/ETHUSD) or configure Twelve Data / Finnhub / Groww / Angel One credentials.'}
+              </p>
+            </div>
           ) : (
             <CandlestickChart
               candles={candles}
-              indicators={indicators ?? undefined}
-              overlays={indicators?.overlays ?? []}
+              indicators={indicators}
+              overlays={analysis?.overlays ?? []}
+              drawings={drawings}
               visibility={overlaysVisible}
-              entryLevel={primarySignal?.entryZone ? primarySignal.entryZone.max : null}
-              stopLevel={primarySignal?.stopLoss ?? null}
-              targetLevel={primarySignal?.target1 ?? null}
-              height={420}
+              stopLevel={analysis?.stopLossLevel ?? null}
+              targetLevel={analysis?.targetLevels?.[0] ?? null}
             />
           )}
+
+          {/* Persistent Chart Drawing Tools */}
+          <form onSubmit={handleAddDrawing} className="mt-3 flex flex-wrap items-center gap-2 text-xs">
+            <select
+              value={drawingKind}
+              onChange={(e) => setDrawingKind(e.target.value as ChartDrawing['kind'])}
+              className="rounded border border-[var(--border-subtle)] bg-[var(--bg-panel-elevated)] px-2 py-1"
+            >
+              <option value="HORIZONTAL">Horizontal Level</option>
+              <option value="SUPPORT">Support</option>
+              <option value="RESISTANCE">Resistance</option>
+              <option value="ENTRY">Entry Line</option>
+              <option value="STOP_LOSS">Stop Loss</option>
+              <option value="TARGET">Target Line</option>
+            </select>
+            <input
+              type="number"
+              step="any"
+              value={drawingPrice}
+              onChange={(e) => setDrawingPrice(e.target.value)}
+              placeholder="Price level"
+              className="w-32 rounded border border-[var(--border-subtle)] bg-[var(--bg-panel-elevated)] px-2 py-1 font-mono"
+            />
+            <input
+              type="text"
+              value={drawingLabel}
+              onChange={(e) => setDrawingLabel(e.target.value)}
+              placeholder="Label (optional)"
+              className="w-36 rounded border border-[var(--border-subtle)] bg-[var(--bg-panel-elevated)] px-2 py-1"
+            />
+            <button
+              type="submit"
+              className="rounded border border-cyan-500/40 bg-cyan-500/15 px-2.5 py-1 font-semibold text-cyan-300"
+            >
+              Add Price Line
+            </button>
+            {drawings.length > 0 && (
+              <button
+                type="button"
+                onClick={handleClearDrawings}
+                className="rounded border border-red-500/40 px-2 py-1 text-red-300"
+              >
+                Clear ({drawings.length})
+              </button>
+            )}
+          </form>
         </Panel>
 
-        <Panel
-          title="Signal & Strategy Scan"
-          subtitle={scanBoth ? 'NIFTY 50 + SENSEX' : selectedIndex}
-          right={
-            <span
-              className={`rounded px-2 py-0.5 text-[11px] font-semibold ${
-                healthOk ? 'bg-emerald-500/15 text-emerald-400' : 'bg-red-500/15 text-red-400'
-              }`}
-            >
-              System {healthOk ? 'Healthy' : 'Degraded'}
-            </span>
-          }
-        >
-          <div className="space-y-3">
-            {signals.map((sig) => (
-              <div
-                key={sig.signalId}
-                className="terminal-panel-elevated rounded-lg p-3 space-y-2.5 text-xs"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5">
-                    <span className="font-bold">{sig.index}</span>
-                    <span className="rounded bg-slate-500/15 px-1.5 py-0.5 text-[10px] font-semibold">
-                      {sig.sentimentLabel}
-                    </span>
-                    <DirectionBadge direction={sig.marketDirection} />
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <FreshnessBadge freshness={sig.dataFreshness} isSimulated={sig.dataFreshness === 'DEMO'} />
-                    <SignalBadge state={sig.state} />
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--text-secondary)]">
-                  <span>TF: <strong className="text-[var(--text-primary)]">{sig.signalTimeframe}</strong> | HTF: <strong className="text-[var(--text-primary)]">{sig.higherTimeframe} ({sig.higherTimeframeBias})</strong></span>
-                  <span>Lifecycle: <strong className="text-cyan-300">{sig.entryLifecycleState}</strong></span>
-                </div>
-
-                <p className="text-[11px] text-[var(--text-primary)]">{sig.entryCondition}</p>
-
-                <div className="grid grid-cols-4 gap-2 font-mono text-[11px] tabular-nums">
-                  <div>
-                    <span className="block text-[var(--text-muted)]">SL</span>
-                    <span className="text-red-400">{sig.stopLoss ?? '—'}</span>
-                  </div>
-                  <div>
-                    <span className="block text-[var(--text-muted)]">T1</span>
-                    <span className="text-emerald-400">{sig.target1 ?? '—'}</span>
-                  </div>
-                  <div>
-                    <span className="block text-[var(--text-muted)]">T2</span>
-                    <span className="text-emerald-400">{sig.target2 ?? '—'}</span>
-                  </div>
-                  <div>
-                    <span className="block text-[var(--text-muted)]">T3</span>
-                    <span className="text-emerald-400">{sig.target3 ?? '—'}</span>
-                  </div>
-                </div>
-
-                {sig.optionCandidate && (
-                  <div className="rounded border border-cyan-500/25 bg-cyan-500/5 p-2 space-y-1 text-[11px] tabular-nums">
-                    <div className="flex items-center justify-between font-semibold">
-                      <span className="font-mono text-cyan-300">
-                        {sig.optionCandidate.tradingSymbol} ({sig.optionCandidate.optionType})
-                      </span>
-                      <span>
-                        {sig.optionCandidate.permissibleLots} lot(s) ({sig.optionCandidate.quantity} qty)
+        {watchlistOpen && (
+          <Panel
+            className="xl:col-span-4"
+            title="Global Watchlist"
+            subtitle="Click any instrument to inspect live/available feed"
+          >
+            <div className="max-h-[520px] space-y-1.5 overflow-y-auto overscroll-contain text-xs">
+              {filteredWatchlist.map((row) => (
+                <div
+                  key={row.instrument.id}
+                  onClick={() => handleSelectInstrument(row.instrument.id, row.instrument.region)}
+                  className={`cursor-pointer rounded-lg border p-2 transition-colors ${
+                    selectedInstrumentId === row.instrument.id
+                      ? 'border-cyan-500/50 bg-cyan-500/10'
+                      : 'border-[var(--border-subtle)] bg-[var(--bg-panel-elevated)] hover:border-cyan-500/30'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0 flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        aria-label={`Favorite ${row.instrument.symbol}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleToggleFavorite(row.instrument.id);
+                        }}
+                        className={row.watchlistItem.favorite ? 'text-amber-400' : 'text-slate-500'}
+                      >
+                        ★
+                      </button>
+                      <strong className="truncate">{row.instrument.symbol}</strong>
+                      <span className="text-[10px] text-[var(--text-muted)]">
+                        {row.instrument.exchange}
                       </span>
                     </div>
-                    <div className="grid grid-cols-2 gap-x-2 gap-y-0.5 text-[var(--text-secondary)]">
-                      <span>LTP: ₹{sig.optionCandidate.ltp}</span>
-                      <span>Capital: ₹{sig.optionCandidate.requiredPremiumInr}</span>
-                      <span>Est. Charges: ₹{sig.optionCandidate.estimatedChargesInr}</span>
-                      <span>R:R: {sig.optionCandidate.riskRewardRatio}</span>
-                      <span className="text-red-400">Loss @ SL: ₹{sig.optionCandidate.potentialLossAtStopInr}</span>
-                      <span className="text-emerald-400">Cond. Profit: ₹{sig.optionCandidate.conditionalTargetProfitInr}</span>
-                    </div>
+                    {row.quote ? (
+                      <span className="font-mono font-bold tabular-nums">
+                        {row.quote.ltp.toLocaleString('en-US', { maximumFractionDigits: 4 })} {row.instrument.currency}
+                      </span>
+                    ) : (
+                      <span className="text-[10px] font-semibold text-amber-400">
+                        {row.statusCode === 'AUTHENTICATION_REQUIRED' ? 'AUTH REQ' : 'UNAVAILABLE'}
+                      </span>
+                    )}
                   </div>
-                )}
-
-                <div className="text-[11px] text-[var(--text-secondary)] space-y-1">
-                  <p><strong>Holding:</strong> {sig.conditionalHoldingGuidance}</p>
-                  <p><strong>Invalidation:</strong> {sig.invalidationConditions.join(' • ')}</p>
+                  <div className="mt-1 flex items-center justify-between text-[10px] text-[var(--text-secondary)]">
+                    <span>{row.quote ? row.quote.provider : row.session.phase}</span>
+                    {row.quote && (
+                      <span className={row.quote.change >= 0 ? 'text-emerald-400' : 'text-red-400'}>
+                        {row.quote.change >= 0 ? '+' : ''}
+                        {row.quote.changePct}%
+                      </span>
+                    )}
+                  </div>
                 </div>
+              ))}
+            </div>
+          </Panel>
+        )}
+      </div>
 
-                {sig.pineSourceStatus === 'PENDING_PINE_SOURCE' && (
-                  <p className="rounded border border-amber-500/30 bg-amber-500/10 p-2 text-[11px] text-amber-300">
-                    Original Pine Script source files missing (`strategies/pine/`). Using verified baseline & risk checks only.
-                  </p>
-                )}
-                {sig.supportingEvidence.length > 0 && (
-                  <ul className="list-disc pl-4 text-[11px] text-emerald-300/90 space-y-0.5">
-                    {sig.supportingEvidence.slice(0, 3).map((ev, i) => (
-                      <li key={i}>{ev}</li>
-                    ))}
-                  </ul>
-                )}
-                {sig.conflictingEvidence.length > 0 && (
-                  <ul className="list-disc pl-4 text-[11px] text-amber-300/90 space-y-0.5">
-                    {sig.conflictingEvidence.slice(0, 2).map((ev, i) => (
-                      <li key={i}>{ev}</li>
-                    ))}
-                  </ul>
-                )}
+      {/* Multi-Asset Signal Engine Analysis */}
+      <Panel
+        title="Multi-Asset Quantitative Signal Analysis"
+        subtitle={
+          analysis?.isAnalysisOnly
+            ? 'Analysis Only (No connected broker executes this international instrument)'
+            : 'Requires verified option-chain & risk approval before execution'
+        }
+        right={
+          analysis && (
+            <div className="flex items-center gap-2">
+              <DirectionBadge direction={analysis.direction} />
+              <span className="rounded border border-cyan-500/40 bg-cyan-500/15 px-2 py-0.5 text-xs font-bold text-cyan-300">
+                {analysis.state}
+              </span>
+            </div>
+          )
+        }
+      >
+        {!analysis ? (
+          <LoadingSkeleton rows={3} />
+        ) : (
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-3 text-xs">
+            <div className="space-y-1">
+              <div className="text-[var(--text-secondary)]">Setup Lifecycle & Entry</div>
+              <div>
+                Lifecycle: <strong>{analysis.setupLifecycle}</strong> · HTF ({analysis.higherTimeframe}):{' '}
+                <strong>{analysis.higherTimeframeBias}</strong>
               </div>
-            ))}
+              <p className="text-[var(--text-primary)]">{analysis.entryCondition}</p>
+              {analysis.stopLossLevel && (
+                <p className="font-mono text-amber-300">
+                  SL: {analysis.stopLossLevel} {analysis.currency} | Targets:{' '}
+                  {analysis.targetLevels.join(', ')} {analysis.currency}
+                </p>
+              )}
+            </div>
 
-            <div className="flex flex-wrap gap-2 pt-1">
-              <Link
-                href="/terminal"
-                className="rounded-lg bg-cyan-500/20 border border-cyan-500/40 px-3 py-1.5 text-xs font-semibold text-cyan-300 hover:bg-cyan-500/30"
-              >
-                Open Terminal
-              </Link>
-              <Link
-                href="/option-chain"
-                className="rounded-lg border border-[var(--border-subtle)] px-3 py-1.5 text-xs font-semibold hover:bg-slate-500/10"
-              >
-                Option Chain
-              </Link>
-              <Link
-                href="/live-stream"
-                className="rounded-lg border border-[var(--border-subtle)] px-3 py-1.5 text-xs font-semibold hover:bg-slate-500/10"
-              >
-                Live Stream
-              </Link>
+            <div className="space-y-1">
+              <div className="text-[var(--text-secondary)]">Supporting Indicators</div>
+              <ul className="list-disc pl-4 space-y-0.5 text-emerald-300">
+                {analysis.supportingIndicators.length === 0 ? (
+                  <li className="text-[var(--text-muted)]">None confirmed yet</li>
+                ) : (
+                  analysis.supportingIndicators.map((s, i) => <li key={i}>{s}</li>)
+                )}
+              </ul>
+            </div>
+
+            <div className="space-y-1">
+              <div className="text-[var(--text-secondary)]">Conflicting Evidence & Invalidation</div>
+              <ul className="list-disc pl-4 space-y-0.5 text-amber-300">
+                {analysis.conflictingIndicators.map((c, i) => (
+                  <li key={i}>{c}</li>
+                ))}
+              </ul>
+              <p className="text-[11px] text-[var(--text-secondary)]">{analysis.holdingGuidance}</p>
             </div>
           </div>
-        </Panel>
-      </div>
-
-      {/* Open Positions & Recent Orders */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <Panel title="Current Positions" subtitle="Simulated / Broker isolated view">
-          {positions.length === 0 ? (
-            <p className="text-xs text-[var(--text-secondary)]">No open positions.</p>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="border-b border-[var(--border-subtle)] text-[var(--text-secondary)]">
-                  <tr>
-                    <th scope="col" className="py-2 pr-3">Contract</th>
-                    <th scope="col" className="py-2 pr-3">Qty</th>
-                    <th scope="col" className="py-2 pr-3">Avg</th>
-                    <th scope="col" className="py-2 pr-3">CMP</th>
-                    <th scope="col" className="py-2">Unrealized P&L</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[var(--border-subtle)] tabular-nums">
-                  {positions.map((p) => (
-                    <tr key={p.positionId}>
-                      <td className="py-2 pr-3 font-mono font-semibold">{p.tradingSymbol}</td>
-                      <td className="py-2 pr-3">{p.remainingQuantity}</td>
-                      <td className="py-2 pr-3">₹{p.averageEntryPrice}</td>
-                      <td className="py-2 pr-3">₹{p.currentMarketPrice}</td>
-                      <td
-                        className={`py-2 font-semibold ${
-                          p.unrealizedPnlInr >= 0 ? 'text-emerald-400' : 'text-red-400'
-                        }`}
-                      >
-                        ₹{p.unrealizedPnlInr.toFixed(2)}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </Panel>
-
-        <Panel title="Recent Orders" subtitle="Lifecycle tracked">
-          {orders.length === 0 ? (
-            <p className="text-xs text-[var(--text-secondary)]">No orders yet.</p>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="border-b border-[var(--border-subtle)] text-[var(--text-secondary)]">
-                  <tr>
-                    <th scope="col" className="py-2 pr-3">Contract</th>
-                    <th scope="col" className="py-2 pr-3">Side</th>
-                    <th scope="col" className="py-2 pr-3">Qty</th>
-                    <th scope="col" className="py-2 pr-3">Status</th>
-                    <th scope="col" className="py-2">Mode</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[var(--border-subtle)] tabular-nums">
-                  {orders.slice(0, 6).map((o) => (
-                    <tr key={o.orderId}>
-                      <td className="py-2 pr-3 font-mono">{o.tradingSymbol}</td>
-                      <td className={`py-2 pr-3 font-semibold ${o.side === 'BUY' ? 'text-emerald-400' : 'text-red-400'}`}>
-                        {o.side}
-                      </td>
-                      <td className="py-2 pr-3">{o.quantity}</td>
-                      <td className="py-2 pr-3">{o.status}</td>
-                      <td className="py-2 text-[var(--text-secondary)]">{o.executionMode}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </Panel>
-      </div>
+        )}
+      </Panel>
     </div>
   );
 }
