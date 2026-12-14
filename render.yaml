@@ -1,0 +1,36 @@
+# Render Blueprint for Liquidity Intelligence V3 Backend
+# Note: Free-tier Render web services sleep after 15 minutes of inactivity and
+# do not provide dedicated broker-compliant static outbound IPs.
+# Use a paid always-on Starter+ plan (or dedicated static-IP egress) before
+# enabling continuous 09:15-15:30 IST monitoring or live broker execution.
+
+services:
+  - type: web
+    name: liquidity-intelligence-backend
+    runtime: python
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.9
+      - key: LIVE_TRADING_ENABLED
+        value: "false"
+      - key: DEMO_MODE
+        value: "true"
+      - key: ALLOWED_ORIGINS
+        sync: false
+      - key: APP_AUTH_SECRET
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: AI_PROVIDER_API_KEY
+        sync: false
+      - key: GROWW_TOKEN_ENCRYPTION_KEY
+        sync: false
+      - key: TRADINGVIEW_WEBHOOK_SECRET
+        sync: false

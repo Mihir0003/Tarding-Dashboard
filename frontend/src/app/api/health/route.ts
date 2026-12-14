@@ -1,0 +1,48 @@
+import { NextResponse } from 'next/server';
+import { getPineStrategyRequirements } from '@liquidity-intelligence/strategy-engine';
+import { isDemoModeEnabled, isLiveTradingKillSwitchActive } from '@/lib/server/auth';
+import { getIndianMarketSessionInfo } from '@/lib/server/marketSession';
+import { checkPineSourceFiles, getServerState } from '@/lib/server/store';
+
+export async function GET() {
+  const state = getServerState();
+  const pineFiles = checkPineSourceFiles();
+  const pineStatus = getPineStrategyRequirements(pineFiles);
+  const sessionInfo = getIndianMarketSessionInfo();
+
+  let backendStatus: 'REACHABLE' | 'UNCONFIGURED_OR_OFFLINE' = 'UNCONFIGURED_OR_OFFLINE';
+  const backendUrl = process.env.NEXT_PUBLIC_API_BASE_URL;
+  if (backendUrl) {
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 1200);
+      const res = await fetch(`${backendUrl.replace(/\/$/, '')}/api/health`, {
+        signal: controller.signal,
+        cache: 'no-store',
+      });
+      clearTimeout(timeout);
+      if (res.ok) backendStatus = 'REACHABLE';
+    } catch {
+      backendStatus = 'UNCONFIGURED_OR_OFFLINE';
+    }
+  }
+
+  return NextResponse.json({
+    status: 'OK',
+    timestampUtc: new Date().toISOString(),
+    demoMode: isDemoModeEnabled(),
+    liveTradingEnabled: !isLiveTradingKillSwitchActive(),
+    emergencyKillSwitch: state.emergencyKillSwitch,
+    activeExecutionBroker: state.activeExecutionBroker,
+    activeMarketDataProvider: state.activeMarketDataProvider,
+    executionMode: state.executionMode,
+    streamState: state.streamState,
+    marketSession: sessionInfo,
+    backendService: backendStatus,
+    pineStrategies: pineStatus,
+    supabaseConfigured: Boolean(
+      process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY,
+    ),
+    aiConfigured: Boolean(process.env.AI_PROVIDER_API_KEY),
+  });
+}

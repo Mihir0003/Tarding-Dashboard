@@ -1,0 +1,24 @@
+{
+  "name": "liquidity-intelligence",
+  "version": "3.0.0",
+  "private": true,
+  "description": "Personal AI-Powered Multi-Broker Indian F&O Trading Platform",
+  "workspaces": [
+    "packages/*",
+    "frontend"
+  ],
+  "scripts": {
+    "dev": "npm --workspace=frontend run dev",
+    "build": "npm run build:packages && npm --workspace=frontend run build",
+    "build:packages": "npm --workspace=packages/shared-types run build && npm --workspace=packages/strategy-engine run build",
+    "lint": "npm --workspace=frontend run lint",
+    "typecheck": "npm --workspace=packages/shared-types run typecheck && npm --workspace=packages/strategy-engine run typecheck && npm --workspace=frontend run typecheck",
+    "test": "npm --workspace=packages/strategy-engine run test && npm --workspace=frontend run test",
+    "test:e2e": "npm --workspace=frontend run test:e2e",
+    "backend:dev": "python3 -m uvicorn app.main:app --app-dir backend --reload --host 0.0.0.0 --port 8000",
+    "backend:test": "python3 -m pytest backend/tests -v"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
