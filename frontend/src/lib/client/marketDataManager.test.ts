@@ -1,12 +1,14 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Candle } from '@liquidity-intelligence/shared-types';
 import {
   applyTickToCandle,
   computeReconnectDelayMs,
+  getMarketDataManager,
   isFeedStale,
   parseBinanceTickerMessage,
   parseCoinbaseTickerMessage,
   parseKrakenTickerMessage,
+  shouldAcceptTickForActiveStream,
   supportsBrowserWebSocket,
 } from './marketDataManager';
 
@@ -108,5 +110,110 @@ describe('V4.1 MarketDataManager Streaming, Candles, Stale Guards & Reconnection
 
     expect(supportsBrowserWebSocket('CRYPTO:BTCUSD')).toBe(true);
     expect(supportsBrowserWebSocket('USA:AAPL')).toBe(false);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('enforces STRICT_EXCHANGE event isolation, Coinbase heartbeat channel, and AUTO_FALLBACK provider recovery', () => {
+    // Pure guard assertions
+    expect(
+      shouldAcceptTickForActiveStream({
+        tickExchange: 'KRAKEN',
+        tickInstrumentId: 'CRYPTO:BTCUSD',
+        targetInstrumentId: 'CRYPTO:BTCUSD',
+        providerMode: 'STRICT_EXCHANGE',
+        requestedChannel: 'coinbase',
+        activeChannel: 'coinbase',
+      }),
+    ).toBe(false);
+
+    expect(
+      shouldAcceptTickForActiveStream({
+        tickExchange: 'KRAKEN',
+        tickInstrumentId: 'CRYPTO:BTCUSD',
+        targetInstrumentId: 'CRYPTO:BTCUSD',
+        providerMode: 'AUTO_FALLBACK',
+        requestedChannel: 'coinbase',
+        activeChannel: 'kraken',
+      }),
+    ).toBe(true);
+
+    // Mock WebSocket lifecycle test
+    const opened: Array<{ url: string; sent: string[]; triggerOpen: () => void; triggerClose: () => void; triggerMsg: (data: unknown) => void }> = [];
+    class FakeWS {
+      static OPEN = 1;
+      static CONNECTING = 0;
+      readyState = 0;
+      onopen: (() => void) | null = null;
+      onmessage: ((e: { data: string }) => void) | null = null;
+      onclose: ((e: { code: number; reason: string }) => void) | null = null;
+      onerror: (() => void) | null = null;
+      sent: string[] = [];
+      constructor(public url: string) {
+        opened.push({
+          url,
+          sent: this.sent,
+          triggerOpen: () => {
+            this.readyState = 1;
+            this.onopen?.();
+          },
+          triggerClose: () => {
+            this.readyState = 3;
+            this.onclose?.({ code: 1006, reason: 'Simulated drop' });
+          },
+          triggerMsg: (data: unknown) => {
+            this.onmessage?.({ data: JSON.stringify(data) });
+          },
+        });
+      }
+      send(data: string) {
+        this.sent.push(data);
+      }
+      close() {
+        this.readyState = 3;
+      }
+    }
+
+    vi.stubGlobal('window', { addEventListener: vi.fn() });
+    vi.stubGlobal('document', { addEventListener: vi.fn(), visibilityState: 'visible' });
+    vi.stubGlobal('WebSocket', FakeWS);
+
+    const mgr = getMarketDataManager();
+    const ticks: string[] = [];
+    const unsub = mgr.subscribe((t) => ticks.push(`${t.exchange}:${t.price}`));
+
+    // 1. STRICT_EXCHANGE mode with COINBASE
+    mgr.ensureConnected('CRYPTO:BTCUSD', 'COINBASE', 'STRICT_EXCHANGE');
+    expect(opened.length).toBe(1);
+    expect(opened[0].url).toContain('coinbase.com');
+    opened[0].triggerOpen();
+    expect(opened[0].sent[0]).toContain('"heartbeat"');
+
+    // Dropping Coinbase in STRICT_EXCHANGE MUST NOT open Kraken
+    opened[0].triggerClose();
+    expect(opened.length).toBe(1);
+    expect(mgr.telemetry.exchange).toBe('COINBASE');
+    expect(mgr.telemetry.fallbackActive).toBe(false);
+    expect(mgr.telemetry.connectionState).toBe('RECONNECTING');
+
+    // 2. AUTO_FALLBACK mode switches atomically to Kraken when Coinbase drops & recovers when Coinbase opens again
+    mgr.ensureConnected('CRYPTO:BTCUSD', 'COINBASE', 'AUTO_FALLBACK');
+    const cbIdx = opened.length - 1;
+    opened[cbIdx].triggerOpen();
+    opened[cbIdx].triggerClose();
+    expect(opened.some((o) => o.url.includes('kraken.com'))).toBe(true);
+    const krSocket = opened[opened.length - 1];
+    krSocket.triggerOpen();
+    krSocket.triggerMsg({
+      channel: 'ticker',
+      data: [{ symbol: 'BTC/USD', last: 46500.6, open: 46000 }],
+    });
+    expect(mgr.telemetry.exchange).toBe('KRAKEN');
+    expect(mgr.telemetry.fallbackActive).toBe(true);
+    expect(ticks[ticks.length - 1]).toBe('KRAKEN:46500.6');
+
+    unsub();
   });
 });

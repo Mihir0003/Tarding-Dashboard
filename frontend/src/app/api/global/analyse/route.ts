@@ -11,6 +11,8 @@ import { getServerState } from '@/lib/server/store';
 
 const GlobalAnalyseSchema = z.object({
   instrumentId: z.string().min(2).optional(),
+  exchange: z.string().optional(),
+  providerMode: z.enum(['STRICT_EXCHANGE', 'AUTO_FALLBACK']).optional(),
   timeframe: TimeframeSchema.default('15m'),
   higherTimeframe: TimeframeSchema.default('1h'),
 });
@@ -28,10 +30,12 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: `Unknown instrument: ${targetId}` }, { status: 404 });
   }
 
+  const exch = parsed.data.exchange;
+  const mode = parsed.data.providerMode ?? (exch ? 'STRICT_EXCHANGE' : 'AUTO_FALLBACK');
   const session = getMarketSessionSchedule(instrument.region);
   const [ltfRes, htfRes] = await Promise.all([
-    fetchGlobalCandlesWithFallback(instrument, parsed.data.timeframe, 140),
-    fetchGlobalCandlesWithFallback(instrument, parsed.data.higherTimeframe, 80),
+    fetchGlobalCandlesWithFallback(instrument, parsed.data.timeframe, 140, undefined, exch, mode),
+    fetchGlobalCandlesWithFallback(instrument, parsed.data.higherTimeframe, 80, undefined, exch, mode),
   ]);
 
   const analysis = analyseGlobalInstrument({

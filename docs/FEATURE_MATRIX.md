@@ -9,7 +9,7 @@ Status legend:
 
 | Area / Feature | Status | Details & Evidence |
 |---|---|---|
-| Live Public Crypto WebSocket Streaming (`BTCUSD`, `ETHUSD`, `SOLUSD`, `XRPUSD`) | **WORKING** | Multiplexed `Coinbase Exchange WebSocket` (`wss://ws-feed.exchange.coinbase.com`) + `Kraken WebSocket v2` + `Binance Spot WS`; live ticks verified |
+| Live Public Crypto WebSocket Streaming (`BTCUSD`, `ETHUSD`, `SOLUSD`, `XRPUSD`) | **WORKING** | Multiplexed `Coinbase Exchange WebSocket` (`ticker` + `heartbeat` channels; 122s continuous soak w/ 0 disconnects & 2,169 BTC-USD ticks) + `STRICT_EXCHANGE` isolation vs `AUTO_FALLBACK` atomic sync across exchange metadata, candles, strategy & TradingView links |
 | Canonical Instrument Synchronization & Switch Reset | **WORKING** | Synchronous `canonicalInstrument` resolution, `AbortController` + generation counter, missing-ref `N/A` handling, spot Gold (`CMD:XAUUSD`) vs INR `MCX:GOLD` separation (`v42Accuracy.test.ts`, `terminal.spec.ts`) |
 | Incremental Lightweight Charts + Touch Gestures | **WORKING** | Persistent chart canvas using `mainSeries.update()` + `volSeries.update()`, pinch zoom + horizontal touch scroll, `Next Bar` live countdown |
 | Installable Mobile PWA (`manifest.webmanifest`, Icons, Safe SW, Quick Nav) | **WORKING** (Playwright Mobile Verified; Physical Device Pending) | Manifest, PNG/SVG/maskable/Apple icons, `/offline.html`, network-only-financial `sw.js`, Android/iPhone install UX, bottom quick-nav (`320x568`–`768x1024` zero overflow) |

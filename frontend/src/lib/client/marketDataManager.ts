@@ -1,5 +1,7 @@
 import { Candle, Timeframe } from '@liquidity-intelligence/shared-types';
 
+export type ProviderMode = 'STRICT_EXCHANGE' | 'AUTO_FALLBACK';
+
 export type FeedStreamState =
   | 'LIVE_STREAMING'
   | 'REALTIME_SNAPSHOT'
@@ -100,6 +102,12 @@ const BINANCE_TO_ID: Record<string, { id: string; symbol: string }> = {
   SOLUSDT: { id: 'CRYPTO:SOLUSDT', symbol: 'SOLUSDT' },
   BNBUSDT: { id: 'CRYPTO:BNBUSDT', symbol: 'BNBUSDT' },
 };
+
+const WS_SUPPORTED_IDS = new Set<string>([
+  ...Object.values(COINBASE_TO_ID).map((v) => v.id),
+  ...Object.values(KRAKEN_TO_ID).map((v) => v.id),
+  ...Object.values(BINANCE_TO_ID).map((v) => v.id),
+]);
 
 export function parseCoinbaseTickerMessage(
   msg: Record<string, unknown>,
@@ -208,10 +216,6 @@ export function parseBinanceTickerMessage(
   };
 }
 
-/**
- * Updates forming candlestick incrementally or rolls over cleanly on timeframe boundary.
- * Never fabricates volume: only increments volume when provider sends positive trade size.
- */
 export function applyTickToCandle(
   candles: Candle[],
   tickPrice: number,
@@ -239,7 +243,6 @@ export function applyTickToCandle(
   const last = next[next.length - 1];
 
   if (bucketTime < last.time) {
-    // Out-of-order past tick ignored for forming candle integrity
     return { candles, latestBar: last, rolledOver: false };
   }
 
@@ -259,7 +262,6 @@ export function applyTickToCandle(
     return { candles: next, latestBar: updated, rolledOver: false };
   }
 
-  // Boundary crossed -> confirm previous candle as closed and open new forming candle
   next[next.length - 1] = { ...last, isClosed: true };
   const rolled: Candle = {
     time: bucketTime,
@@ -281,7 +283,7 @@ export function isFeedStale(
   thresholdMs = 20_000,
   nowMs = Date.now(),
 ): boolean {
-  if (!isMarketOpen) return false; // Never mark closed market as stale/disconnected
+  if (!isMarketOpen) return false;
   if (lastEventMs === null) return false;
   return nowMs - lastEventMs > thresholdMs;
 }
@@ -297,6 +299,8 @@ export function computeReconnectDelayMs(
 
 export interface StreamTelemetry {
   connectionState: FeedStreamState;
+  providerMode: ProviderMode;
+  requestedExchange: string;
   provider: string;
   exchange: string;
   transport: 'WEBSOCKET' | 'REST_SNAPSHOT' | 'NONE';
@@ -311,43 +315,107 @@ export interface StreamTelemetry {
   eventsPerSecond: number;
   reconnectAttempts: number;
   fallbackActive: boolean;
+  fallbackReason?: string | null;
   isStale: boolean;
   error: string | null;
 }
 
+type ChannelId = 'coinbase' | 'kraken' | 'binance';
 type TickListener = (tick: NormalizedMarketTick, telemetry: StreamTelemetry) => void;
+type StatusListener = (telemetry: StreamTelemetry) => void;
 
 export function supportsBrowserWebSocket(instrumentId: string): boolean {
-  return (
-    instrumentId in Object.fromEntries(Object.values(COINBASE_TO_ID).map((v) => [v.id, true])) ||
-    instrumentId in Object.fromEntries(Object.values(KRAKEN_TO_ID).map((v) => [v.id, true])) ||
-    instrumentId in Object.fromEntries(Object.values(BINANCE_TO_ID).map((v) => [v.id, true]))
-  );
+  return WS_SUPPORTED_IDS.has(instrumentId);
+}
+
+export function channelToExchange(channel: ChannelId): 'COINBASE' | 'KRAKEN' | 'BINANCE' {
+  return channel === 'coinbase' ? 'COINBASE' : channel === 'kraken' ? 'KRAKEN' : 'BINANCE';
+}
+
+export function channelToProviderName(channel: ChannelId): string {
+  return channel === 'coinbase'
+    ? 'Coinbase Exchange WebSocket'
+    : channel === 'kraken'
+      ? 'Kraken WebSocket v2'
+      : 'Binance Spot WebSocket';
+}
+
+export function resolvePrimaryChannelForInstrument(
+  instrumentId: string,
+  preferredExchange?: string,
+): ChannelId {
+  const exch = preferredExchange?.toUpperCase();
+  if (exch === 'KRAKEN') return 'kraken';
+  if (exch === 'BINANCE' || instrumentId.endsWith('USDT')) return 'binance';
+  return 'coinbase';
+}
+
+export function resolveFallbackChannel(
+  primary: ChannelId,
+  instrumentId: string,
+): ChannelId | null {
+  if (primary === 'coinbase') return 'kraken';
+  if (primary === 'binance' && (instrumentId === 'CRYPTO:BTCUSDT' || instrumentId === 'CRYPTO:ETHUSDT')) {
+    return 'kraken';
+  }
+  if (primary === 'kraken' && !instrumentId.endsWith('USDT')) {
+    return 'coinbase';
+  }
+  return null;
+}
+
+/**
+ * Evaluates whether an incoming WebSocket tick from `tick.exchange` is permitted
+ * under the current requested exchange, active channel, and provider mode.
+ * Never allows cross-exchange contamination in STRICT_EXCHANGE mode or stale mixed events.
+ */
+export function shouldAcceptTickForActiveStream(params: {
+  tickExchange: string;
+  tickInstrumentId: string;
+  targetInstrumentId: string;
+  providerMode: ProviderMode;
+  requestedChannel: ChannelId;
+  activeChannel: ChannelId;
+}): boolean {
+  if (params.tickInstrumentId !== params.targetInstrumentId) return false;
+  const normalizedTick = params.tickExchange.toUpperCase();
+  if (params.providerMode === 'STRICT_EXCHANGE') {
+    return normalizedTick === channelToExchange(params.requestedChannel);
+  }
+  return normalizedTick === channelToExchange(params.activeChannel);
 }
 
 /**
  * Centralized singleton WebSocket MarketDataManager running directly in the browser.
- * Opens one multiplexed WebSocket per active crypto exchange (Coinbase primary, Kraken fallback,
- * Binance for *USDT pairs), deduplicates sequences, tracks processing latency & events/sec,
- * and automatically recovers after disconnects or tab sleep.
+ * Separates requested vs active exchange, enforces STRICT_EXCHANGE isolation,
+ * includes Coinbase's official heartbeat channel to prevent idle disconnects,
+ * and cleans up fallback sockets whenever primary recovers or mode changes.
  */
 class BrowserMarketDataManager {
-  private sockets = new Map<'coinbase' | 'kraken' | 'binance', WebSocket>();
-  private reconnectTimers = new Map<'coinbase' | 'kraken' | 'binance', ReturnType<typeof setTimeout>>();
-  private attempts = new Map<'coinbase' | 'kraken' | 'binance', number>();
+  private sockets = new Map<ChannelId, WebSocket>();
+  private reconnectTimers = new Map<ChannelId, ReturnType<typeof setTimeout>>();
+  private intentionalCloses = new WeakSet<WebSocket>();
+  private attempts = new Map<ChannelId, number>();
   private lastSequences = new Map<string, number>();
+  private lastHeartbeatMs = new Map<ChannelId, number>();
   private latestTicks = new Map<string, NormalizedMarketTick>();
   private listeners = new Set<TickListener>();
+  private statusListeners = new Set<StatusListener>();
   private eventTimestampsWindow: number[] = [];
   private processingSamplesMs: number[] = [];
-  private connectStartedMs = new Map<'coinbase' | 'kraken' | 'binance', number>();
-  private connectionLatencyByChannel = new Map<'coinbase' | 'kraken' | 'binance', number>();
+  private connectStartedMs = new Map<ChannelId, number>();
+  private connectionLatencyByChannel = new Map<ChannelId, number>();
   private activeInstrumentId = 'CRYPTO:BTCUSD';
-  private preferredExchange: string | undefined;
+  private preferredExchange: string | undefined = 'COINBASE';
+  private providerMode: ProviderMode = 'STRICT_EXCHANGE';
+  private requestedChannel: ChannelId = 'coinbase';
+  private activeChannel: ChannelId = 'coinbase';
   private onlineBound = false;
 
   public telemetry: StreamTelemetry = {
     connectionState: 'CONNECTING',
+    providerMode: 'STRICT_EXCHANGE',
+    requestedExchange: 'COINBASE',
     provider: 'Coinbase Exchange WebSocket',
     exchange: 'COINBASE',
     transport: 'WEBSOCKET',
@@ -362,68 +430,129 @@ class BrowserMarketDataManager {
     eventsPerSecond: 0,
     reconnectAttempts: 0,
     fallbackActive: false,
+    fallbackReason: null,
     isStale: false,
     error: null,
   };
 
-  subscribe(fn: TickListener): () => void {
+  subscribe(fn: TickListener, onStatus?: StatusListener): () => void {
     this.listeners.add(fn);
+    if (onStatus) this.statusListeners.add(onStatus);
     if (typeof window !== 'undefined' && !this.onlineBound) {
       this.onlineBound = true;
       window.addEventListener('online', () => this.reconnectAll());
       document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'visible') {
-          this.ensureConnected(this.activeInstrumentId, this.preferredExchange);
+          this.ensureConnected(
+            this.activeInstrumentId,
+            this.preferredExchange,
+            this.providerMode,
+          );
         }
       });
     }
     return () => {
       this.listeners.delete(fn);
+      if (onStatus) this.statusListeners.delete(onStatus);
     };
   }
 
-  getLatestTick(instrumentId: string): NormalizedMarketTick | undefined {
-    return this.latestTicks.get(instrumentId);
-  }
-
-  ensureConnected(instrumentId: string, preferredExchange?: string): void {
-    this.activeInstrumentId = instrumentId;
-    this.preferredExchange = preferredExchange;
-    if (typeof window === 'undefined' || typeof WebSocket === 'undefined') return;
-
-    const exch = preferredExchange?.toUpperCase();
-    if (exch === 'KRAKEN') {
-      this.connectChannel('kraken');
-      return;
-    }
-    if (exch === 'BINANCE' || instrumentId.endsWith('USDT')) {
-      this.connectChannel('binance');
-      this.connectChannel('kraken');
-      return;
-    }
-    if (instrumentId.startsWith('CRYPTO:')) {
-      this.connectChannel('coinbase');
+  private emitStatus(): void {
+    for (const fn of this.statusListeners) {
+      fn(this.telemetry);
     }
   }
 
-  reconnectAll(): void {
-    for (const timer of this.reconnectTimers.values()) {
+  getLatestTick(instrumentId: string, exchange?: string): NormalizedMarketTick | undefined {
+    if (exchange) {
+      return this.latestTicks.get(`${exchange.toUpperCase()}:${instrumentId}`);
+    }
+    return this.latestTicks.get(`${channelToExchange(this.activeChannel)}:${instrumentId}`);
+  }
+
+  private closeChannel(channel: ChannelId): void {
+    const timer = this.reconnectTimers.get(channel);
+    if (timer) {
       clearTimeout(timer);
+      this.reconnectTimers.delete(channel);
     }
-    this.reconnectTimers.clear();
-    for (const [k, ws] of this.sockets.entries()) {
+    const ws = this.sockets.get(channel);
+    if (ws) {
+      this.intentionalCloses.add(ws);
       try {
-        ws.close();
+        ws.close(1000, 'Provider switched');
       } catch {
         // Ignore close errors
       }
-      this.sockets.delete(k);
+      this.sockets.delete(channel);
     }
-    this.attempts.clear();
-    this.ensureConnected(this.activeInstrumentId);
+    this.attempts.delete(channel);
   }
 
-  private connectChannel(channel: 'coinbase' | 'kraken' | 'binance'): void {
+  ensureConnected(
+    instrumentId: string,
+    preferredExchange?: string,
+    providerMode: ProviderMode = this.providerMode,
+  ): void {
+    this.activeInstrumentId = instrumentId;
+    this.preferredExchange = preferredExchange;
+    this.providerMode = providerMode;
+
+    const primary = resolvePrimaryChannelForInstrument(instrumentId, preferredExchange);
+    this.requestedChannel = primary;
+
+    if (!supportsBrowserWebSocket(instrumentId)) {
+      this.closeChannel('coinbase');
+      this.closeChannel('kraken');
+      this.closeChannel('binance');
+      return;
+    }
+
+    // Switching requested primary or switching to STRICT_EXCHANGE resets active channel & closes incompatible sockets
+    if (providerMode === 'STRICT_EXCHANGE') {
+      this.activeChannel = primary;
+      (['coinbase', 'kraken', 'binance'] as ChannelId[]).forEach((ch) => {
+        if (ch !== primary) this.closeChannel(ch);
+      });
+      this.telemetry = {
+        ...this.telemetry,
+        providerMode,
+        requestedExchange: channelToExchange(primary),
+        exchange: channelToExchange(primary),
+        provider: channelToProviderName(primary),
+        fallbackActive: false,
+        fallbackReason: null,
+      };
+    } else {
+      // In AUTO_FALLBACK, only force activeChannel = primary if primary is open or no fallback currently owns it
+      const primaryOpen = this.sockets.get(primary)?.readyState === WebSocket.OPEN;
+      if (primaryOpen || this.activeChannel !== resolveFallbackChannel(primary, instrumentId)) {
+        this.activeChannel = primary;
+      }
+      this.telemetry = {
+        ...this.telemetry,
+        providerMode,
+        requestedExchange: channelToExchange(primary),
+      };
+    }
+
+    if (typeof window === 'undefined' || typeof WebSocket === 'undefined') return;
+    this.connectChannel(primary);
+  }
+
+  reconnectAll(): void {
+    this.closeChannel('coinbase');
+    this.closeChannel('kraken');
+    this.closeChannel('binance');
+    this.activeChannel = this.requestedChannel;
+    this.ensureConnected(
+      this.activeInstrumentId,
+      this.preferredExchange,
+      this.providerMode,
+    );
+  }
+
+  private connectChannel(channel: ChannelId): void {
     const existing = this.sockets.get(channel);
     if (
       existing &&
@@ -439,10 +568,13 @@ class BrowserMarketDataManager {
           ? 'wss://ws.kraken.com/v2'
           : 'wss://stream.binance.com:9443/stream?streams=btcusdt@ticker/ethusdt@ticker/solusdt@ticker/bnbusdt@ticker';
 
-    this.telemetry = {
-      ...this.telemetry,
-      connectionState: (this.attempts.get(channel) ?? 0) > 0 ? 'RECONNECTING' : 'CONNECTING',
-    };
+    if (channel === this.activeChannel) {
+      this.telemetry = {
+        ...this.telemetry,
+        connectionState: (this.attempts.get(channel) ?? 0) > 0 ? 'RECONNECTING' : 'CONNECTING',
+      };
+      this.emitStatus();
+    }
 
     try {
       this.connectStartedMs.set(channel, perfNow());
@@ -450,17 +582,21 @@ class BrowserMarketDataManager {
       this.sockets.set(channel, ws);
 
       ws.onopen = () => {
+        if (this.sockets.get(channel) !== ws) return;
         const started = this.connectStartedMs.get(channel);
         if (started !== undefined) {
           this.connectionLatencyByChannel.set(channel, Number((perfNow() - started).toFixed(2)));
         }
         this.attempts.set(channel, 0);
+        this.lastHeartbeatMs.set(channel, Date.now());
+
         if (channel === 'coinbase') {
+          // Subscribe immediately with heartbeat channel so idle periods do not close socket
           ws.send(
             JSON.stringify({
               type: 'subscribe',
               product_ids: Object.keys(COINBASE_TO_ID),
-              channels: ['ticker'],
+              channels: ['ticker', 'heartbeat'],
             }),
           );
         } else if (channel === 'kraken') {
@@ -474,20 +610,50 @@ class BrowserMarketDataManager {
             }),
           );
         }
-        this.telemetry = {
-          ...this.telemetry,
-          connectionState: 'LIVE_STREAMING',
-          transport: 'WEBSOCKET',
-          reconnectAttempts: 0,
-          error: null,
-        };
+
+        // Primary recovered! Switch back cleanly and tear down any temporary fallback socket
+        if (channel === this.requestedChannel && this.activeChannel !== channel) {
+          const oldFallback = this.activeChannel;
+          this.activeChannel = channel;
+          if (oldFallback !== channel) {
+            this.closeChannel(oldFallback);
+          }
+          this.telemetry = {
+            ...this.telemetry,
+            connectionState: 'LIVE_STREAMING',
+            exchange: channelToExchange(channel),
+            provider: channelToProviderName(channel),
+            transport: 'WEBSOCKET',
+            fallbackActive: false,
+            fallbackReason: null,
+            reconnectAttempts: 0,
+            error: null,
+          };
+          this.emitStatus();
+        } else if (channel === this.activeChannel) {
+          this.telemetry = {
+            ...this.telemetry,
+            connectionState: 'LIVE_STREAMING',
+            exchange: channelToExchange(channel),
+            provider: channelToProviderName(channel),
+            transport: 'WEBSOCKET',
+            reconnectAttempts: 0,
+          };
+          this.emitStatus();
+        }
       };
 
       ws.onmessage = (evt) => {
+        if (this.sockets.get(channel) !== ws) return;
         const receiptEpochMs = Date.now();
         const parseStartPerf = perfNow();
         try {
           const parsed = JSON.parse(String(evt.data)) as Record<string, unknown>;
+          if (parsed.type === 'heartbeat' || parsed.channel === 'heartbeat') {
+            this.lastHeartbeatMs.set(channel, receiptEpochMs);
+            return;
+          }
+
           const tick =
             channel === 'coinbase'
               ? parseCoinbaseTickerMessage(parsed, receiptEpochMs)
@@ -496,7 +662,6 @@ class BrowserMarketDataManager {
                 : parseBinanceTickerMessage(parsed, receiptEpochMs);
           if (!tick) return;
 
-          // Sequence & duplicate/out-of-order protection scoped by exchange + instrument
           const seqKey = `${tick.exchange}:${tick.instrumentId}`;
           if (tick.sequence !== null) {
             const prevSeq = this.lastSequences.get(seqKey);
@@ -504,8 +669,28 @@ class BrowserMarketDataManager {
             this.lastSequences.set(seqKey, tick.sequence);
           }
 
+          // Store tick under its true exchange identity ONLY (never overwrite unrelated exchange)
           this.latestTicks.set(`${tick.exchange}:${tick.instrumentId}`, tick);
-          this.latestTicks.set(tick.instrumentId, tick);
+
+          const isActiveForMainChart = shouldAcceptTickForActiveStream({
+            tickExchange: tick.exchange,
+            tickInstrumentId: tick.instrumentId,
+            targetInstrumentId: this.activeInstrumentId,
+            providerMode: this.providerMode,
+            requestedChannel: this.requestedChannel,
+            activeChannel: this.activeChannel,
+          });
+
+          if (!isActiveForMainChart) {
+            // Still deliver watchlist-scoped tick if it isn't polluting an active STRICT_EXCHANGE instrument
+            if (tick.instrumentId !== this.activeInstrumentId) {
+              for (const listener of this.listeners) {
+                listener(tick, this.telemetry);
+              }
+            }
+            return;
+          }
+
           this.eventTimestampsWindow.push(receiptEpochMs);
           this.eventTimestampsWindow = this.eventTimestampsWindow.filter(
             (t) => receiptEpochMs - t <= 1000,
@@ -516,11 +701,20 @@ class BrowserMarketDataManager {
           if (this.processingSamplesMs.length > 100) this.processingSamplesMs.shift();
           const sortedSamples = [...this.processingSamplesMs].sort((a, b) => a - b);
           const median = sortedSamples[Math.floor(sortedSamples.length * 0.5)] ?? procMs;
-          const p95 = sortedSamples[Math.min(sortedSamples.length - 1, Math.floor(sortedSamples.length * 0.95))] ?? procMs;
-          const isFallback = channel === 'kraken' && this.preferredExchange !== 'KRAKEN' && !this.activeInstrumentId.endsWith('USDT');
+          const p95 =
+            sortedSamples[Math.min(sortedSamples.length - 1, Math.floor(sortedSamples.length * 0.95))] ??
+            procMs;
+
+          const isFallback =
+            this.providerMode === 'AUTO_FALLBACK' && channel !== this.requestedChannel;
+          const fbReason = isFallback
+            ? `${channelToExchange(this.requestedChannel)} WebSocket disconnected; active fallback ${channelToExchange(channel)} (${channelToProviderName(channel)}).`
+            : null;
 
           this.telemetry = {
             connectionState: 'LIVE_STREAMING',
+            providerMode: this.providerMode,
+            requestedExchange: channelToExchange(this.requestedChannel),
             provider: tick.provider,
             exchange: tick.exchange,
             transport: 'WEBSOCKET',
@@ -535,38 +729,65 @@ class BrowserMarketDataManager {
             eventsPerSecond: this.eventTimestampsWindow.length,
             reconnectAttempts: 0,
             fallbackActive: isFallback,
+            fallbackReason: fbReason,
             isStale: false,
-            error: isFallback ? 'Coinbase stream disconnected; active Kraken WebSocket fallback.' : null,
+            error: fbReason,
           };
 
           for (const listener of this.listeners) {
             listener(tick, this.telemetry);
           }
         } catch {
-          // Ignore non-JSON/heartbeat frames cleanly
+          // Ignore non-JSON frames cleanly
         }
       };
 
       ws.onerror = () => {
-        // Handled by onclose + automatic fallback/reconnect
+        // Handled cleanly in onclose
       };
 
-      ws.onclose = () => {
+      ws.onclose = (evt) => {
         if (this.sockets.get(channel) === ws) {
           this.sockets.delete(channel);
         }
+        if (this.intentionalCloses.has(ws)) return;
+
         const nextAttempt = (this.attempts.get(channel) ?? 0) + 1;
         this.attempts.set(channel, nextAttempt);
-        this.telemetry = {
-          ...this.telemetry,
-          connectionState: 'RECONNECTING',
-          reconnectAttempts: nextAttempt,
-          error: `${channel} WebSocket disconnected; automatic backoff reconnect scheduled.`,
-        };
+        const closeDetail = evt?.reason ? ` (${evt.reason})` : evt?.code ? ` (code ${evt.code})` : '';
 
-        // Automatic WS provider fallback: if Coinbase fails, immediately open Kraken WS
-        if (channel === 'coinbase' && this.listeners.size > 0) {
-          this.connectChannel('kraken');
+        // STRICT_EXCHANGE: Never open fallback; keep requested exchange and reconnect cleanly
+        if (this.providerMode === 'STRICT_EXCHANGE') {
+          this.telemetry = {
+            ...this.telemetry,
+            connectionState: 'RECONNECTING',
+            exchange: channelToExchange(this.requestedChannel),
+            provider: channelToProviderName(this.requestedChannel),
+            fallbackActive: false,
+            fallbackReason: null,
+            reconnectAttempts: nextAttempt,
+            error: `${channelToExchange(channel)} WebSocket disconnected${closeDetail}; strict reconnect scheduled.`,
+          };
+          this.emitStatus();
+        } else if (channel === this.requestedChannel) {
+          // AUTO_FALLBACK: switch active channel explicitly to fallback & synchronize UI/candles
+          const fb = resolveFallbackChannel(channel, this.activeInstrumentId);
+          if (fb && this.listeners.size > 0) {
+            const fbReason = `${channelToExchange(channel)} WebSocket disconnected${closeDetail}; switched active provider to ${channelToProviderName(fb)}.`;
+            this.activeChannel = fb;
+            this.telemetry = {
+              ...this.telemetry,
+              connectionState: 'CONNECTING',
+              exchange: channelToExchange(fb),
+              provider: channelToProviderName(fb),
+              fallbackActive: true,
+              fallbackReason: fbReason,
+              reconnectAttempts: nextAttempt,
+              error: fbReason,
+            };
+            this.emitStatus();
+            this.connectChannel(fb);
+          }
         }
 
         if (this.listeners.size === 0 || nextAttempt > 12) return;
@@ -581,6 +802,7 @@ class BrowserMarketDataManager {
         connectionState: 'DATA_UNAVAILABLE',
         error: err instanceof Error ? err.message : 'WebSocket creation failed',
       };
+      this.emitStatus();
     }
   }
 }

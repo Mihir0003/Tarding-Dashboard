@@ -37,6 +37,7 @@ import {
   formatLatencyMs,
   getMarketDataManager,
   isFeedStale,
+  ProviderMode,
   StreamTelemetry,
   supportsBrowserWebSocket,
   TF_SECONDS,
@@ -92,16 +93,19 @@ export default function DashboardPage() {
   const [instruments, setInstruments] = useState<GlobalInstrument[]>([]);
   const [selectedInstrumentId, setSelectedInstrumentId] = useState<string>('CRYPTO:BTCUSD');
   const [selectedExchangeOverride, setSelectedExchangeOverride] = useState<string>('');
+  const [providerMode, setProviderMode] = useState<ProviderMode>('STRICT_EXCHANGE');
+  const [activeExchangeState, setActiveExchangeState] = useState<string>('');
   const [changeBasis, setChangeBasis] = useState<ChangeMethodology>('ROLLING_24H');
   const [timeframe, setTimeframe] = useState<Timeframe>('15m');
 
-  // Synchronous canonical instrument identity: never leaks previous symbol/name during transition
+  // Synchronous canonical instrument identity & separated requested vs active exchange
   const canonicalInstrument = useMemo(
     () => getGlobalInstrumentById(selectedInstrumentId) ?? null,
     [selectedInstrumentId],
   );
-  const activeExchange =
+  const requestedExchange =
     selectedExchangeOverride || canonicalInstrument?.exchange || '';
+  const activeExchange = activeExchangeState || requestedExchange;
   const tradingViewSymbol = canonicalInstrument
     ? getTradingViewEquivalent(canonicalInstrument, activeExchange)
     : '';
@@ -127,6 +131,8 @@ export default function DashboardPage() {
 
   const [telemetry, setTelemetry] = useState<StreamTelemetry>({
     connectionState: 'CONNECTING',
+    providerMode: 'STRICT_EXCHANGE',
+    requestedExchange: 'COINBASE',
     provider: 'Initializing...',
     exchange: '—',
     transport: 'NONE',
@@ -141,6 +147,7 @@ export default function DashboardPage() {
     eventsPerSecond: 0,
     reconnectAttempts: 0,
     fallbackActive: false,
+    fallbackReason: null,
     isStale: false,
     error: null,
   });
@@ -257,13 +264,16 @@ export default function DashboardPage() {
   }, [region, searchQuery, autoSwitch]);
 
   const refreshAnalysisOnly = useCallback(
-    async (instId: string, tf: Timeframe) => {
+    async (instId: string, tf: Timeframe, exchangeForAnalysis?: string) => {
+      const targetExch = exchangeForAnalysis || activeSelectionRef.current.exchange;
       try {
         const aRes = await fetch('/api/global/analyse', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             instrumentId: instId,
+            exchange: targetExch || undefined,
+            providerMode,
             timeframe: tf,
             higherTimeframe:
               tf === '1h' || tf === '2h' || tf === '4h' || tf === '1d' ? '1d' : '1h',
@@ -279,14 +289,14 @@ export default function DashboardPage() {
         // Non-fatal strategy refresh skip
       }
     },
-    [],
+    [providerMode],
   );
 
   const loadMarketView = useCallback(
     async (silentRefresh = false, exchangeParam?: string) => {
       const targetId = selectedInstrumentId;
       const targetTf = timeframe;
-      const targetExch = exchangeParam ?? selectedExchangeOverride;
+      const targetExch = exchangeParam ?? requestedExchange;
       const mySeq = ++reqSeqRef.current;
 
       abortRef.current?.abort();
@@ -295,7 +305,9 @@ export default function DashboardPage() {
 
       if (!silentRefresh) setLoading(true);
       const tStart = performance.now();
-      const exchQuery = targetExch ? `&exchange=${encodeURIComponent(targetExch)}` : '';
+      const exchQuery = targetExch
+        ? `&exchange=${encodeURIComponent(targetExch)}&providerMode=${providerMode}`
+        : `&providerMode=${providerMode}`;
 
       try {
         const [qRes, cRes, aRes, wRes, bRes] = await Promise.all([
@@ -312,6 +324,8 @@ export default function DashboardPage() {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               instrumentId: targetId,
+              exchange: targetExch || undefined,
+              providerMode,
               timeframe: targetTf,
               higherTimeframe:
                 targetTf === '1h' || targetTf === '2h' || targetTf === '4h' || targetTf === '1d'
@@ -345,10 +359,12 @@ export default function DashboardPage() {
             }
             prevPriceRef.current = qJson.quote.ltp;
             setQuote(qJson.quote);
+            setActiveExchangeState(qJson.quote.exchange);
             setQuoteFreshness(qJson.quote.freshness);
             setQuoteError(null);
 
-            if (!supportsBrowserWebSocket(targetId)) {
+            const manager = getMarketDataManager();
+            if (!supportsBrowserWebSocket(targetId) || manager.telemetry.connectionState !== 'LIVE_STREAMING') {
               const streamState: FeedStreamState = !qJson.session?.isOpen
                 ? 'MARKET_CLOSED'
                 : qJson.quote.isDelayed
@@ -357,6 +373,8 @@ export default function DashboardPage() {
               setTelemetry((prev) => ({
                 ...prev,
                 connectionState: streamState,
+                providerMode,
+                requestedExchange: targetExch || qJson.quote.exchange,
                 provider: qJson.quote.provider,
                 exchange: qJson.quote.exchange,
                 transport: 'REST_SNAPSHOT',
@@ -365,13 +383,24 @@ export default function DashboardPage() {
                 lastSuccessFetchUtc: new Date().toISOString(),
                 processingLatencyMs: Number((performance.now() - tStart).toFixed(2)),
                 isStale: false,
+                fallbackActive:
+                  Boolean(targetExch) &&
+                  qJson.quote.exchange.toUpperCase() !== targetExch.toUpperCase(),
+                fallbackReason:
+                  Boolean(targetExch) &&
+                  qJson.quote.exchange.toUpperCase() !== targetExch.toUpperCase()
+                    ? `${targetExch} unavailable; active REST fallback ${qJson.quote.exchange}.`
+                    : null,
                 error: null,
               }));
             }
           } else {
-            // Only overwrite quote with error state if WS isn't already streaming this instrument
+            // Only overwrite quote with error state if WS isn't already streaming this exact allowed exchange
             const manager = getMarketDataManager();
-            const wsTick = manager.getLatestTick(targetId);
+            const wsTick = manager.getLatestTick(
+              targetId,
+              providerMode === 'STRICT_EXCHANGE' ? targetExch : undefined,
+            );
             if (!wsTick || manager.telemetry.connectionState !== 'LIVE_STREAMING') {
               setQuote(null);
               const fState: FeedStreamState =
@@ -390,10 +419,14 @@ export default function DashboardPage() {
               setTelemetry((prev) => ({
                 ...prev,
                 connectionState: fState,
-                provider: qJson.instrument?.exchange ?? 'Unconfigured',
-                exchange: qJson.instrument?.exchange ?? '—',
+                providerMode,
+                requestedExchange: targetExch || (qJson.instrument?.exchange ?? '—'),
+                provider: `${targetExch || qJson.instrument?.exchange || 'Provider'} (Unavailable)`,
+                exchange: targetExch || (qJson.instrument?.exchange ?? '—'),
                 transport: 'NONE',
                 isStale: false,
+                fallbackActive: false,
+                fallbackReason: null,
                 error: qJson.error ?? 'Provider unavailable',
               }));
             }
@@ -430,15 +463,16 @@ export default function DashboardPage() {
         if (mySeq === reqSeqRef.current) setLoading(false);
       }
     },
-    [selectedInstrumentId, selectedExchangeOverride, timeframe],
+    [selectedInstrumentId, requestedExchange, providerMode, timeframe],
   );
 
-  // Synchronous state reset on instrument, exchange, or timeframe switch before fetching new data
+  // Synchronous state reset on instrument, requested exchange, providerMode, or timeframe switch
   useEffect(() => {
     abortRef.current?.abort();
     prevPriceRef.current = null;
     lastFallbackFlagRef.current = false;
     setPriceFlash('NONE');
+    setActiveExchangeState('');
     setQuote(null);
     setDailyRef(null);
     setCandles([]);
@@ -451,12 +485,15 @@ export default function DashboardPage() {
     setTelemetry((prev) => ({
       ...prev,
       connectionState: 'CONNECTING',
-      exchange: canonicalInstrument?.exchange ?? '—',
+      providerMode,
+      requestedExchange: requestedExchange || '—',
+      exchange: requestedExchange || '—',
       provider: 'Connecting...',
       lastEventUtc: null,
       lastEventEpochMs: null,
       isStale: false,
       fallbackActive: false,
+      fallbackReason: null,
       error: null,
     }));
 
@@ -464,12 +501,26 @@ export default function DashboardPage() {
     return () => {
       abortRef.current?.abort();
     };
-  }, [selectedInstrumentId, selectedExchangeOverride, timeframe, canonicalInstrument, loadMarketView]);
+  }, [selectedInstrumentId, requestedExchange, providerMode, timeframe, canonicalInstrument, loadMarketView]);
 
-  // Genuine WebSocket Subscription + Canonical Identity Verification + Incremental Updates
+  // Genuine WebSocket Subscription + Strict/Fallback Synchronization + Incremental Updates
   useEffect(() => {
     const manager = getMarketDataManager();
-    manager.ensureConnected(selectedInstrumentId, selectedExchangeOverride || undefined);
+    manager.ensureConnected(selectedInstrumentId, requestedExchange || undefined, providerMode);
+
+    const handleStatusChange = (wsTelemetry: StreamTelemetry) => {
+      if (wsTelemetry.providerMode !== providerMode) return;
+      setTelemetry(wsTelemetry);
+      if (wsTelemetry.fallbackActive !== lastFallbackFlagRef.current) {
+        lastFallbackFlagRef.current = wsTelemetry.fallbackActive;
+        // Invalidate previous provider strategy & candles cleanly and reload active exchange history
+        setCandles([]);
+        setIndicators(undefined);
+        setAnalysis(null);
+        setActiveExchangeState(wsTelemetry.exchange);
+        void loadMarketView(true, wsTelemetry.exchange);
+      }
+    };
 
     const unsubscribe = manager.subscribe((tick, wsTelemetry) => {
       // 1. Update watchlist rows instantaneously (strictly matched by instrumentId)
@@ -509,20 +560,30 @@ export default function DashboardPage() {
         }),
       );
 
-      // 2. Strict identity check before mutating active chart/quote state
+      // 2. Strict identity & mode check before mutating active chart/quote state
       const current = activeSelectionRef.current;
       if (tick.instrumentId !== current.instrumentId) return;
-      if (selectedExchangeOverride && tick.exchange !== selectedExchangeOverride) return;
+      if (
+        providerMode === 'STRICT_EXCHANGE' &&
+        requestedExchange &&
+        tick.exchange.toUpperCase() !== requestedExchange.toUpperCase()
+      ) {
+        return;
+      }
 
       const canonical = getGlobalInstrumentById(tick.instrumentId);
       if (!canonical) return;
 
-      // Reload exchange-specific historical candles cleanly if WS failed over (e.g. Coinbase -> Kraken)
-      if (wsTelemetry.fallbackActive && !lastFallbackFlagRef.current) {
-        lastFallbackFlagRef.current = true;
+      // Sync active exchange & reload exchange-specific historical candles cleanly on fallback or recovery transition
+      if (wsTelemetry.fallbackActive !== lastFallbackFlagRef.current) {
+        lastFallbackFlagRef.current = wsTelemetry.fallbackActive;
+        setCandles([]);
+        setIndicators(undefined);
+        setAnalysis(null);
         void loadMarketView(true, tick.exchange);
       }
 
+      setActiveExchangeState(tick.exchange);
       setTelemetry(wsTelemetry);
       setQuoteFreshness('LIVE');
       setQuoteError(null);
@@ -535,7 +596,10 @@ export default function DashboardPage() {
       prevPriceRef.current = tick.price;
 
       setQuote((prev) => {
-        const sameInstPrev = prev && prev.instrumentId === canonical.id ? prev : null;
+        const sameInstPrev =
+          prev && prev.instrumentId === canonical.id && prev.exchange === tick.exchange
+            ? prev
+            : null;
         const openRef = tick.open ?? sameInstPrev?.open ?? tick.price;
         const metrics = computeChangeMetrics(tick.price, openRef, canonical.pricePrecision ?? 2);
         return {
@@ -579,14 +643,14 @@ export default function DashboardPage() {
       });
 
       if (didRollOver) {
-        void refreshAnalysisOnly(current.instrumentId, current.timeframe);
+        void refreshAnalysisOnly(current.instrumentId, current.timeframe, tick.exchange);
       }
-    });
+    }, handleStatusChange);
 
     return () => {
       unsubscribe();
     };
-  }, [selectedInstrumentId, selectedExchangeOverride, refreshAnalysisOnly, loadMarketView]);
+  }, [selectedInstrumentId, requestedExchange, providerMode, refreshAnalysisOnly, loadMarketView]);
 
   // Automatic REST fallback polling + open-session stale watchdog
   useEffect(() => {
@@ -826,7 +890,7 @@ export default function DashboardPage() {
             {availableExchanges.length > 1 && (
               <select
                 aria-label="Exchange Selector"
-                value={activeExchange}
+                value={requestedExchange}
                 onChange={(e) => setSelectedExchangeOverride(e.target.value)}
                 className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel-elevated)] px-2 py-1.5 text-xs"
               >
@@ -837,6 +901,17 @@ export default function DashboardPage() {
                 ))}
               </select>
             )}
+
+            <select
+              aria-label="Provider Mode"
+              value={providerMode}
+              onChange={(e) => setProviderMode(e.target.value as ProviderMode)}
+              className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel-elevated)] px-2 py-1.5 text-xs font-semibold"
+              title="Strict Exchange locks data/candles/TradingView mapping strictly to the chosen exchange; Auto Fallback switches all metadata atomically if primary drops"
+            >
+              <option value="STRICT_EXCHANGE">Strict Exchange</option>
+              <option value="AUTO_FALLBACK">Auto Fallback</option>
+            </select>
 
             <button
               type="button"
@@ -870,7 +945,7 @@ export default function DashboardPage() {
           }
           subtitle={
             canonicalInstrument
-              ? `${activeExchange} · ${canonicalInstrument.assetClass} · ${canonicalInstrument.currency} · TV: ${tradingViewSymbol}`
+              ? `Selected: ${requestedExchange} · Active: ${activeExchange} (${providerMode === 'STRICT_EXCHANGE' ? 'Strict' : 'Auto Fallback'}) · TV: ${tradingViewSymbol}`
               : 'Loading canonical metadata'
           }
           right={
@@ -1007,6 +1082,12 @@ export default function DashboardPage() {
               </strong>
             </div>
             <div className="flex items-center justify-between">
+              <span>Selected / Active</span>
+              <span className="font-mono">
+                {telemetry.requestedExchange || requestedExchange} / <strong>{telemetry.exchange}</strong>
+              </span>
+            </div>
+            <div className="flex items-center justify-between">
               <span>Proc / P50 / P95</span>
               <span className="font-mono">
                 {formatLatencyMs(telemetry.processingLatencyMs)} /{' '}
@@ -1025,8 +1106,10 @@ export default function DashboardPage() {
                 Session: {session.phase} · {session.nextChangeLabel}
               </p>
             )}
-            {telemetry.fallbackActive && (
-              <p className="text-[10px] text-amber-300">{telemetry.error}</p>
+            {(telemetry.fallbackActive || telemetry.error) && (
+              <p className="text-[10px] text-amber-300">
+                {telemetry.fallbackReason ?? telemetry.error}
+              </p>
             )}
           </div>
         </Panel>

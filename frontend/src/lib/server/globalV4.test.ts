@@ -77,10 +77,20 @@ describe('V4 Production Data Purity, Real Providers & Fallback Integrity', () =>
       }
       return new Response('{}', { status: 503 });
     };
-    const qKr = await fetchGlobalQuoteWithFallback(btc, fallbackFetch);
+    const qKr = await fetchGlobalQuoteWithFallback(btc, fallbackFetch, 'COINBASE', 'AUTO_FALLBACK');
     expect(qKr.ok).toBe(true);
     expect(qKr.quote?.exchange).toBe('KRAKEN');
     expect(qKr.quote?.ltp).toBe(98420.1);
+
+    // STRICT_EXCHANGE must NEVER silently substitute Kraken when Coinbase fails
+    const qStrictFail = await fetchGlobalQuoteWithFallback(
+      btc,
+      fallbackFetch,
+      'COINBASE',
+      'STRICT_EXCHANGE',
+    );
+    expect(qStrictFail.ok).toBe(false);
+    expect(qStrictFail.quote).toBeUndefined();
 
     // If all providers fail, return DATA_UNAVAILABLE / never synthetic prices
     const allDownFetch: typeof fetch = async () => new Response('down', { status: 503 });

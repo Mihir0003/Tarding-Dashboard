@@ -23,6 +23,8 @@ import {
   ProviderQuoteResult,
 } from './types';
 
+export type ProviderMode = 'STRICT_EXCHANGE' | 'AUTO_FALLBACK';
+
 interface CacheItem<T> {
   value: T;
   expiresAt: number;
@@ -56,24 +58,32 @@ export function createProvidersMap(fetchImpl: typeof fetch = fetch) {
 export function getProviderChainForInstrument(
   instrument: GlobalInstrument,
   preferredExchange?: string,
+  providerMode: ProviderMode = preferredExchange ? 'STRICT_EXCHANGE' : 'AUTO_FALLBACK',
 ): MarketDataProviderId[] {
   const pref = preferredExchange?.toLowerCase();
+  const singleOrFallback = (primary: MarketDataProviderId, fallbacks: MarketDataProviderId[]) =>
+    providerMode === 'STRICT_EXCHANGE' ? [primary] : [primary, ...fallbacks];
+
   if (instrument.region === 'CRYPTO') {
     if (pref === 'kraken' && instrument.providerSymbols.kraken) {
-      return ['kraken', 'coinbase', 'binance'];
+      return singleOrFallback('kraken', ['coinbase', 'binance']);
     }
     if (pref === 'binance' && instrument.providerSymbols.binance) {
-      return ['binance', 'kraken'];
+      return singleOrFallback('binance', ['kraken']);
     }
     if (pref === 'coinbase' && instrument.providerSymbols.coinbase) {
-      return ['coinbase', 'kraken', 'twelvedata'];
+      return singleOrFallback('coinbase', ['kraken', 'twelvedata']);
     }
     if (instrument.symbol.endsWith('USDT')) {
-      return ['binance', 'kraken'];
+      return singleOrFallback('binance', ['kraken']);
     }
-    return ['coinbase', 'kraken', 'twelvedata'];
+    return singleOrFallback('coinbase', ['kraken', 'twelvedata']);
   }
   if (instrument.region === 'INDIA') {
+    if (pref === 'angel_one') return singleOrFallback('angel_one', ['groww', 'twelvedata']);
+    if (pref === 'groww' || pref === 'nse' || pref === 'bse') {
+      return singleOrFallback('groww', ['angel_one', 'twelvedata']);
+    }
     if (instrument.assetClass === 'INDIAN_INDEX' || instrument.assetClass === 'INDIAN_FNO') {
       return ['groww', 'angel_one', 'twelvedata'];
     }
@@ -83,6 +93,8 @@ export function getProviderChainForInstrument(
     return ['angel_one'];
   }
   if (instrument.region === 'USA') {
+    if (pref === 'finnhub') return singleOrFallback('finnhub', ['twelvedata']);
+    if (pref === 'twelvedata') return singleOrFallback('twelvedata', ['finnhub']);
     return ['twelvedata', 'finnhub'];
   }
   return ['twelvedata', 'finnhub'];
@@ -149,6 +161,7 @@ export async function fetchGlobalQuoteWithFallback(
   instrumentOrId: GlobalInstrument | string,
   fetchImpl?: typeof fetch,
   preferredExchange?: string,
+  providerMode: ProviderMode = preferredExchange ? 'STRICT_EXCHANGE' : 'AUTO_FALLBACK',
 ): Promise<ProviderQuoteResult> {
   const instrument =
     typeof instrumentOrId === 'string'
@@ -159,14 +172,14 @@ export async function fetchGlobalQuoteWithFallback(
   }
 
   const exchKey = preferredExchange?.toUpperCase() || instrument.exchange;
-  const cacheKey = `quote:${exchKey}:${instrument.id}`;
+  const cacheKey = `quote:${providerMode}:${exchKey}:${instrument.id}`;
   if (!fetchImpl) {
     const cached = getCached<ProviderQuoteResult>(cacheKey);
     if (cached) return cached;
   }
 
   const providers = createProvidersMap(fetchImpl);
-  const chain = getProviderChainForInstrument(instrument, preferredExchange);
+  const chain = getProviderChainForInstrument(instrument, preferredExchange, providerMode);
   const errors: string[] = [];
   let sawAuthRequired = false;
 
@@ -206,6 +219,7 @@ export async function fetchGlobalCandlesWithFallback(
   count = 140,
   fetchImpl?: typeof fetch,
   preferredExchange?: string,
+  providerMode: ProviderMode = preferredExchange ? 'STRICT_EXCHANGE' : 'AUTO_FALLBACK',
 ): Promise<ProviderCandlesResult> {
   const instrument =
     typeof instrumentOrId === 'string'
@@ -226,14 +240,14 @@ export async function fetchGlobalCandlesWithFallback(
   const exchKey = preferredExchange?.toUpperCase() || instrument.exchange;
   const isLongHistory = timeframe === '1d' || timeframe === '1w' || timeframe === '1M';
   const candleTtlMs = isLongHistory ? 30_000 : 4_000;
-  const cacheKey = `candles:${exchKey}:${instrument.id}:${timeframe}:${count}`;
+  const cacheKey = `candles:${providerMode}:${exchKey}:${instrument.id}:${timeframe}:${count}`;
   if (!fetchImpl) {
     const cached = getCached<ProviderCandlesResult>(cacheKey);
     if (cached) return cached;
   }
 
   const providers = createProvidersMap(fetchImpl);
-  const chain = getProviderChainForInstrument(instrument, preferredExchange);
+  const chain = getProviderChainForInstrument(instrument, preferredExchange, providerMode);
   const errors: string[] = [];
   let sawAuthRequired = false;
 

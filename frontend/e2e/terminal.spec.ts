@@ -155,6 +155,72 @@ test.describe('Liquidity Intelligence V4 Global Terminal E2E Suite', () => {
     await expect(page.getByText('1,439.50').first()).toBeVisible();
   });
 
+  test('V5.2 STRICT_EXCHANGE blocks Kraken spoofing and AUTO_FALLBACK updates exchange & TradingView link together', async ({ page }) => {
+    await page.addInitScript(() => {
+      const OrigWS = window.WebSocket;
+      // @ts-expect-error test mock
+      window.WebSocket = class MockWS {
+        readyState = 1;
+        onopen: (() => void) | null = null;
+        onmessage: ((evt: { data: string }) => void) | null = null;
+        onclose: ((evt: { code: number; reason: string }) => void) | null = null;
+        onerror: (() => void) | null = null;
+        constructor(public url: string) {
+          setTimeout(() => {
+            this.onopen?.();
+            if (url.includes('coinbase')) {
+              this.onmessage?.({
+                data: JSON.stringify({
+                  type: 'ticker',
+                  sequence: Date.now(),
+                  product_id: 'BTC-USD',
+                  price: '46491.26',
+                  open_24h: '46000.00',
+                  time: new Date().toISOString(),
+                }),
+              });
+              // Simulate Coinbase drop 350ms later
+              setTimeout(() => {
+                this.readyState = 3;
+                this.onclose?.({ code: 1006, reason: 'Drop test' });
+              }, 350);
+            } else if (url.includes('kraken')) {
+              setTimeout(() => {
+                this.onmessage?.({
+                  data: JSON.stringify({
+                    channel: 'ticker',
+                    data: [{ symbol: 'BTC/USD', last: 46500.6, open: 46000 }],
+                  }),
+                });
+              }, 80);
+            }
+          }, 50);
+        }
+        send() {}
+        close() {
+          this.readyState = 3;
+        }
+        static CONNECTING = 0;
+        static OPEN = 1;
+        static CLOSED = 3;
+      };
+      void OrigWS;
+    });
+
+    await page.goto('/');
+    // Default Strict Exchange keeps COINBASE:BTCUSD and never displays Kraken price 46,500.60
+    await expect(page.getByLabel('Provider Mode')).toHaveValue('STRICT_EXCHANGE');
+    await expect(page.getByText('46,491.26').first()).toBeVisible();
+    await expect(page.getByText('TV: COINBASE:BTCUSD').first()).toBeVisible();
+    await page.waitForTimeout(500);
+    await expect(page.getByText('46,500.60')).toHaveCount(0);
+
+    // Switch to AUTO_FALLBACK -> reconnects and accepts Kraken, updating BOTH price & TV: KRAKEN:BTCUSD
+    await page.getByLabel('Provider Mode').selectOption('AUTO_FALLBACK');
+    await expect(page.getByText('TV: KRAKEN:BTCUSD').first()).toBeVisible({ timeout: 5000 });
+    await expect(page.getByText('46,500.60').first()).toBeVisible({ timeout: 5000 });
+  });
+
   test('authentication, market switching, capital calculator, brokers NOT_CONNECTED check, and live stream UI work', async ({ page }) => {
     await page.goto('/login');
     await page.getByRole('button', { name: 'Start Session' }).click();

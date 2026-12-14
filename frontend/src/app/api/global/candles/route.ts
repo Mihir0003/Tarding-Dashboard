@@ -15,6 +15,15 @@ export async function GET(req: NextRequest) {
   const instrumentId =
     req.nextUrl.searchParams.get('instrumentId') ?? getServerState().selectedGlobalInstrumentId;
   const preferredExchange = req.nextUrl.searchParams.get('exchange') ?? undefined;
+  const rawMode = req.nextUrl.searchParams.get('providerMode');
+  const providerMode =
+    rawMode === 'AUTO_FALLBACK'
+      ? 'AUTO_FALLBACK'
+      : rawMode === 'STRICT_EXCHANGE'
+        ? 'STRICT_EXCHANGE'
+        : preferredExchange
+          ? 'STRICT_EXCHANGE'
+          : 'AUTO_FALLBACK';
   const tfRaw = req.nextUrl.searchParams.get('timeframe') ?? '15m';
   const count = Math.min(300, Math.max(30, Number(req.nextUrl.searchParams.get('count') ?? 140)));
 
@@ -30,10 +39,24 @@ export async function GET(req: NextRequest) {
 
   const session = getMarketSessionSchedule(instrument.region);
   const [candleRes, dailyRes] = await Promise.all([
-    fetchGlobalCandlesWithFallback(instrument, parsedTf.data, count, undefined, preferredExchange),
+    fetchGlobalCandlesWithFallback(
+      instrument,
+      parsedTf.data,
+      count,
+      undefined,
+      preferredExchange,
+      providerMode,
+    ),
     parsedTf.data === '1d'
       ? Promise.resolve(null)
-      : fetchGlobalCandlesWithFallback(instrument, '1d', 5, undefined, preferredExchange),
+      : fetchGlobalCandlesWithFallback(
+          instrument,
+          '1d',
+          5,
+          undefined,
+          preferredExchange,
+          providerMode,
+        ),
   ]);
   const state = getServerState();
   const drawings = state.drawings.filter(
