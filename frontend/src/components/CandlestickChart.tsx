@@ -19,6 +19,8 @@ export interface OverlayVisibility {
   ema50: boolean;
   vwap: boolean;
   levels: boolean;
+  sweepsCisd?: boolean;
+  blocksFvg?: boolean;
 }
 
 export function CandlestickChart({
@@ -128,22 +130,36 @@ export function CandlestickChart({
       addOverlayLine(indicators?.vwap, '#ec4899', 'VWAP');
     }
 
-    if (visibility.levels) {
-      for (const lvl of overlays.slice(0, 8)) {
-        candleSeries.createPriceLine({
-          price: lvl.price,
-          color:
-            lvl.bias === 'BULLISH'
-              ? 'rgba(16, 185, 129, 0.5)'
-              : lvl.bias === 'BEARISH'
-                ? 'rgba(239, 68, 68, 0.5)'
-                : 'rgba(6, 182, 212, 0.5)',
-          lineWidth: 1,
-          lineStyle: 2,
-          axisLabelVisible: true,
-          title: lvl.label,
-        });
+    const showSweepsCisd = visibility.sweepsCisd ?? visibility.levels;
+    const showBlocksFvg = visibility.blocksFvg ?? visibility.levels;
+
+    const filteredOverlays = overlays.filter((lvl) => {
+      if (lvl.kind === 'LIQUIDITY_SWEEP' || lvl.kind === 'CISD') return showSweepsCisd;
+      if (
+        lvl.kind === 'ORDER_BLOCK' ||
+        lvl.kind === 'BREAKER_BLOCK' ||
+        lvl.kind === 'FVG' ||
+        lvl.kind === 'IFVG'
+      ) {
+        return showBlocksFvg;
       }
+      return visibility.levels;
+    });
+
+    for (const lvl of filteredOverlays.slice(0, 14)) {
+      candleSeries.createPriceLine({
+        price: lvl.price,
+        color:
+          lvl.bias === 'BULLISH'
+            ? 'rgba(16, 185, 129, 0.55)'
+            : lvl.bias === 'BEARISH'
+              ? 'rgba(239, 68, 68, 0.55)'
+              : 'rgba(6, 182, 212, 0.55)',
+        lineWidth: 1,
+        lineStyle: lvl.kind === 'CISD' || lvl.kind === 'LIQUIDITY_SWEEP' ? 0 : 2,
+        axisLabelVisible: true,
+        title: lvl.label,
+      });
     }
 
     if (entryLevel) {

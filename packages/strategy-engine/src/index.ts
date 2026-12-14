@@ -1,4 +1,5 @@
 export * from './indicators.js';
+export * from './marketStructure.js';
 export * from './riskEngine.js';
 export * from './optionChainAnalyzer.js';
 export * from './pineGuards.js';

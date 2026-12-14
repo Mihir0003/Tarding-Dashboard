@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   Candle,
+  ChartOverlayLevel,
   IndexSymbol,
   OptionChainSnapshot,
   OptionContractQuote,
@@ -17,6 +18,14 @@ export default function TradingTerminalPage() {
   const [index, setIndex] = useState<IndexSymbol>('NIFTY 50');
   const [timeframe, setTimeframe] = useState<Timeframe>('5m');
   const [candles, setCandles] = useState<Candle[]>([]);
+  const [chartIndicators, setChartIndicators] = useState<{
+    ema9: (number | null)[];
+    ema21: (number | null)[];
+    ema50: (number | null)[];
+    vwap: (number | null)[];
+    vwapAvailable: boolean;
+    overlays: ChartOverlayLevel[];
+  } | null>(null);
   const [chain, setChain] = useState<OptionChainSnapshot | null>(null);
   const [signal, setSignal] = useState<TradingSignal | null>(null);
   const [selectedContract, setSelectedContract] = useState<OptionContractQuote | null>(null);
@@ -35,6 +44,7 @@ export default function TradingTerminalPage() {
       }).then((r) => r.json()),
     ]).then(([cData, ocData, aData]) => {
       setCandles(cData.candles ?? []);
+      setChartIndicators(cData.indicators ?? null);
       setChain(ocData);
       setSignal(aData.signal ?? null);
       const atmRow = ocData?.rows?.find((r: { strike: number }) => r.strike === ocData.atmStrike);
@@ -138,7 +148,17 @@ export default function TradingTerminalPage() {
         >
           <CandlestickChart
             candles={candles}
-            visibility={{ ema9: true, ema21: true, ema50: true, vwap: true, levels: true }}
+            indicators={chartIndicators ?? undefined}
+            overlays={chartIndicators?.overlays ?? []}
+            visibility={{
+              ema9: true,
+              ema21: true,
+              ema50: true,
+              vwap: true,
+              levels: true,
+              sweepsCisd: true,
+              blocksFvg: true,
+            }}
             entryLevel={signal?.entryZone?.max ?? null}
             stopLevel={signal?.stopLoss ?? null}
             targetLevel={signal?.target1 ?? null}

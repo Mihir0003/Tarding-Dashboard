@@ -56,6 +56,8 @@ export default function DashboardPage() {
     ema50: false,
     vwap: true,
     levels: true,
+    sweepsCisd: true,
+    blocksFvg: true,
   });
 
   const loadDashboard = useCallback(async () => {
@@ -360,13 +362,15 @@ export default function DashboardPage() {
                 ['ema21', 'EMA 21'],
                 ['ema50', 'EMA 50'],
                 ['vwap', 'VWAP'],
-                ['levels', 'Pivots / FVG / PDH-PDL / ORB'],
+                ['levels', 'Pivots / PDH-PDL / ORB'],
+                ['sweepsCisd', 'Sweeps / CISD'],
+                ['blocksFvg', 'OB / Breaker / FVG / IFVG'],
               ] as const
             ).map(([key, label]) => (
               <label key={key} className="inline-flex items-center gap-1.5 cursor-pointer">
                 <input
                   type="checkbox"
-                  checked={overlaysVisible[key]}
+                  checked={Boolean(overlaysVisible[key])}
                   onChange={(e) =>
                     setOverlaysVisible((prev) => ({ ...prev, [key]: e.target.checked }))
                   }
@@ -410,13 +414,30 @@ export default function DashboardPage() {
             {signals.map((sig) => (
               <div
                 key={sig.signalId}
-                className="terminal-panel-elevated rounded-lg p-3 space-y-2 text-xs"
+                className="terminal-panel-elevated rounded-lg p-3 space-y-2.5 text-xs"
               >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-bold">{sig.index}</span>
-                  <SignalBadge state={sig.state} />
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-bold">{sig.index}</span>
+                    <span className="rounded bg-slate-500/15 px-1.5 py-0.5 text-[10px] font-semibold">
+                      {sig.sentimentLabel}
+                    </span>
+                    <DirectionBadge direction={sig.marketDirection} />
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <FreshnessBadge freshness={sig.dataFreshness} isSimulated={sig.dataFreshness === 'DEMO'} />
+                    <SignalBadge state={sig.state} />
+                  </div>
                 </div>
-                <div className="grid grid-cols-3 gap-2 font-mono text-[11px] tabular-nums">
+
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--text-secondary)]">
+                  <span>TF: <strong className="text-[var(--text-primary)]">{sig.signalTimeframe}</strong> | HTF: <strong className="text-[var(--text-primary)]">{sig.higherTimeframe} ({sig.higherTimeframeBias})</strong></span>
+                  <span>Lifecycle: <strong className="text-cyan-300">{sig.entryLifecycleState}</strong></span>
+                </div>
+
+                <p className="text-[11px] text-[var(--text-primary)]">{sig.entryCondition}</p>
+
+                <div className="grid grid-cols-4 gap-2 font-mono text-[11px] tabular-nums">
                   <div>
                     <span className="block text-[var(--text-muted)]">SL</span>
                     <span className="text-red-400">{sig.stopLoss ?? '—'}</span>
@@ -429,7 +450,38 @@ export default function DashboardPage() {
                     <span className="block text-[var(--text-muted)]">T2</span>
                     <span className="text-emerald-400">{sig.target2 ?? '—'}</span>
                   </div>
+                  <div>
+                    <span className="block text-[var(--text-muted)]">T3</span>
+                    <span className="text-emerald-400">{sig.target3 ?? '—'}</span>
+                  </div>
                 </div>
+
+                {sig.optionCandidate && (
+                  <div className="rounded border border-cyan-500/25 bg-cyan-500/5 p-2 space-y-1 text-[11px] tabular-nums">
+                    <div className="flex items-center justify-between font-semibold">
+                      <span className="font-mono text-cyan-300">
+                        {sig.optionCandidate.tradingSymbol} ({sig.optionCandidate.optionType})
+                      </span>
+                      <span>
+                        {sig.optionCandidate.permissibleLots} lot(s) ({sig.optionCandidate.quantity} qty)
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-x-2 gap-y-0.5 text-[var(--text-secondary)]">
+                      <span>LTP: ₹{sig.optionCandidate.ltp}</span>
+                      <span>Capital: ₹{sig.optionCandidate.requiredPremiumInr}</span>
+                      <span>Est. Charges: ₹{sig.optionCandidate.estimatedChargesInr}</span>
+                      <span>R:R: {sig.optionCandidate.riskRewardRatio}</span>
+                      <span className="text-red-400">Loss @ SL: ₹{sig.optionCandidate.potentialLossAtStopInr}</span>
+                      <span className="text-emerald-400">Cond. Profit: ₹{sig.optionCandidate.conditionalTargetProfitInr}</span>
+                    </div>
+                  </div>
+                )}
+
+                <div className="text-[11px] text-[var(--text-secondary)] space-y-1">
+                  <p><strong>Holding:</strong> {sig.conditionalHoldingGuidance}</p>
+                  <p><strong>Invalidation:</strong> {sig.invalidationConditions.join(' • ')}</p>
+                </div>
+
                 {sig.pineSourceStatus === 'PENDING_PINE_SOURCE' && (
                   <p className="rounded border border-amber-500/30 bg-amber-500/10 p-2 text-[11px] text-amber-300">
                     Original Pine Script source files missing (`strategies/pine/`). Using verified baseline & risk checks only.
@@ -438,6 +490,13 @@ export default function DashboardPage() {
                 {sig.supportingEvidence.length > 0 && (
                   <ul className="list-disc pl-4 text-[11px] text-emerald-300/90 space-y-0.5">
                     {sig.supportingEvidence.slice(0, 3).map((ev, i) => (
+                      <li key={i}>{ev}</li>
+                    ))}
+                  </ul>
+                )}
+                {sig.conflictingEvidence.length > 0 && (
+                  <ul className="list-disc pl-4 text-[11px] text-amber-300/90 space-y-0.5">
+                    {sig.conflictingEvidence.slice(0, 2).map((ev, i) => (
                       <li key={i}>{ev}</li>
                     ))}
                   </ul>

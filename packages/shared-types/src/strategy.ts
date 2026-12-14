@@ -109,17 +109,48 @@ export const ChartOverlayLevelSchema = z.object({
 });
 export type ChartOverlayLevel = z.infer<typeof ChartOverlayLevelSchema>;
 
+export const OptionCandidateSummarySchema = z.object({
+  tradingSymbol: z.string(),
+  exchange: ExchangeSchema,
+  strike: z.number(),
+  expiry: z.string(),
+  optionType: z.enum(['CE', 'PE']),
+  ltp: z.number(),
+  lotSize: z.number().int().positive(),
+  liquidityScore: z.number(),
+  permissibleLots: z.number().int().nonnegative(),
+  quantity: z.number().int().nonnegative(),
+  requiredPremiumInr: z.number().nonnegative(),
+  estimatedChargesInr: z.number().nonnegative(),
+  potentialLossAtStopInr: z.number().nonnegative(),
+  conditionalTargetProfitInr: z.number().nonnegative(),
+  riskRewardRatio: z.number().nonnegative(),
+  optionStopLoss: z.number().nullable(),
+  optionTarget1: z.number().nullable(),
+  optionTarget2: z.number().nullable(),
+});
+export type OptionCandidateSummary = z.infer<typeof OptionCandidateSummarySchema>;
+
 export const TradingSignalSchema = z.object({
   signalId: z.string(),
   index: IndexSymbolSchema,
   exchange: ExchangeSchema,
   state: SignalStateSchema,
+  sentimentLabel: z.enum(['BULLISH', 'BEARISH', 'NEUTRAL']),
   marketDirection: MarketDirectionSchema,
   higherTimeframeBias: MarketDirectionSchema,
   signalTimeframe: TimeframeSchema,
+  higherTimeframe: TimeframeSchema,
   timestampUtc: z.string(),
   strategySource: StrategyModeSchema,
   confirmationStatus: z.enum(['PENDING', 'CONFIRMED', 'INVALIDATED', 'UNAVAILABLE']),
+  entryLifecycleState: z.enum([
+    'PENDING_LIMIT',
+    'FILLED',
+    'INVALIDATED',
+    'EXPIRED',
+    'NOT_APPLICABLE',
+  ]),
   entryCondition: z.string(),
   entryZone: z.object({
     min: z.number(),
@@ -138,6 +169,16 @@ export const TradingSignalSchema = z.object({
     score: z.number().min(0).max(100),
     maxScore: z.literal(100),
     label: z.literal('RULE_BASED_CONFLUENCE_NOT_PROBABILITY'),
+  }),
+  optionCandidate: OptionCandidateSummarySchema.nullable(),
+  structureDetections: z.object({
+    liquiditySweeps: z.number().int().nonnegative(),
+    cisdSignals: z.number().int().nonnegative(),
+    orderBlocks: z.number().int().nonnegative(),
+    breakerBlocks: z.number().int().nonnegative(),
+    fvgs: z.number().int().nonnegative(),
+    ifvgs: z.number().int().nonnegative(),
+    atrDisplacementMet: z.boolean(),
   }),
   dataFreshness: DataFreshnessStatusSchema,
   suggestedMonitoringTimeframe: TimeframeSchema,

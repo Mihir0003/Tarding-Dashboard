@@ -3,7 +3,7 @@
 | Phase / Feature | Status | Details |
 |---|---|---|
 | Phase 1: Monorepo, 16-Page Terminal, Auth Foundation, Demo Mode | **Implemented & Tested** | All 16 routes + `/login` built and verified in `next build` |
-| Phase 2: Deterministic Indicators, Signal Engine, Pine Guards | **Partial (Pine Sources Missing)** | Indicators, risk, causal backtester implemented; `liquidity-hunter.pine` & `htf-sweep-cisd.pine` missing (`PENDING_PINE_SOURCE`) |
+| Phase 2: Trading Intelligence Engine & Pine Guards | **Implemented Infrastructure / Pine Sources Missing** | Multi-timeframe aggregation, causal pivots, sweeps, CISD, OB/Breaker, FVG/IFVG, ATR displacement, entry lifecycle, configurable filters, option-sizing integration, and 21/21 unit tests complete; `liquidity-hunter.pine` & `htf-sweep-cisd.pine` still missing (`PENDING_PINE_SOURCE`) |
 | Phase 3: Capital/Risk Engine, Option Chain, Paper Trading, Backtesting | **Implemented & Tested (Demo Data)** | Full deterministic sizing, charges/slippage, MockBroker paper ledger |
 | Phase 4: YouTube UI, Authorized Stream Abstraction, Hinglish Extractor | **Implemented & Tested** | Embed player, manual/simulated transcript ingestion, Hindi/English/Hinglish validation |
 | Phase 5: Supabase Schema, AI Assistant, Trade Journal, Daily Reports | **Implemented (DB Migration Ready)** | 25-table SQL migration with RLS; tool-grounded assistant; CSV export |

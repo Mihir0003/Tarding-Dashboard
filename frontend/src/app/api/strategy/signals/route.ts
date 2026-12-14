@@ -32,6 +32,9 @@ export async function GET(req: NextRequest) {
     : (['NIFTY 50', 'SENSEX'] as const);
 
   const pineFiles = checkPineSourceFiles();
+  const activeBroker = state.brokers.find(
+    (b) => b.brokerId === state.activeExecutionBroker,
+  );
   const latestValidInstruction =
     state.extractedInstructions.find((i) => i.validationStatus === 'VALID') ?? null;
 
@@ -41,11 +44,14 @@ export async function GET(req: NextRequest) {
       timeframe: tf.data,
       strategyMode: mode.data,
       candles: generateDemoCandles(idx, tf.data, 140),
-      htfCandles: generateDemoCandles(idx, '1h', 80),
+      htfCandles: generateDemoCandles(idx, state.strategySettings.higherTimeframe, 80),
       dataFreshness: 'DEMO',
       optionChain: getDemoOptionChain(idx),
       riskSettings: state.riskSettings,
+      brokerFundsInr: activeBroker?.availableFundsInr,
       latestStreamInstruction: latestValidInstruction,
+      indicatorsConfig: state.indicators,
+      combinedSettings: state.strategySettings,
       ...pineFiles,
       indiaVix: 13.65,
     }),

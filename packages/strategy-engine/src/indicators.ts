@@ -1,4 +1,8 @@
 import { Candle, ChartOverlayLevel, MarketDirection } from '@liquidity-intelligence/shared-types';
+import {
+  analyzeMarketStructure,
+  MarketStructureAnalysis,
+} from './marketStructure.js';
 
 export interface IndicatorSnapshot {
   ema9: (number | null)[];
@@ -21,6 +25,7 @@ export interface IndicatorSnapshot {
   orbLow: number | null;
   overlays: ChartOverlayLevel[];
   structureBias: MarketDirection;
+  structure: MarketStructureAnalysis;
 }
 
 export function computeEMA(values: number[], period: number): (number | null)[] {
@@ -374,24 +379,32 @@ export function detectCausalSwings(candles: Candle[], swingLength = 5): PivotPoi
 export function computeIndicatorSnapshot(
   candles: Candle[],
   swingLength = 5,
+  minDisplacementAtr = 0.5,
 ): IndicatorSnapshot {
-  const closes = candles.map((c) => c.close);
+  const closedCandles = candles.filter((c) => c.isClosed);
+  const closes = closedCandles.map((c) => c.close);
   const ema9 = computeEMA(closes, 9);
   const ema21 = computeEMA(closes, 21);
   const ema50 = computeEMA(closes, 50);
   const ema200 = computeEMA(closes, 200);
-  const vwapRes = computeVWAP(candles);
+  const vwapRes = computeVWAP(closedCandles);
   const rsi14 = computeRSI(closes, 14);
-  const atr14 = computeATR(candles, 14);
+  const atr14 = computeATR(closedCandles, 14);
   const macd = computeMACD(closes);
-  const adx14 = computeADX(candles, 14);
-  const { pdh, pdl, prevDayStartTime } = computePDHPDL(candles);
-  const { orbHigh, orbLow, sessionStartTime } = computeORB(candles, 15);
-  const pivots = detectCausalSwings(candles, swingLength);
+  const adx14 = computeADX(closedCandles, 14);
+  const { pdh, pdl, prevDayStartTime } = computePDHPDL(closedCandles);
+  const { orbHigh, orbLow, sessionStartTime } = computeORB(closedCandles, 15);
+  const pivots = detectCausalSwings(closedCandles, swingLength);
+  const structure = analyzeMarketStructure({
+    candles: closedCandles,
+    pivots,
+    atrSeries: atr14,
+    minDisplacementAtr,
+  });
 
   const overlays: ChartOverlayLevel[] = [];
 
-  for (const p of pivots.slice(-8)) {
+  for (const p of pivots.slice(-6)) {
     overlays.push({
       id: `pivot-${p.type.toLowerCase()}-${p.time}`,
       kind: p.type === 'HIGH' ? 'PIVOT_HIGH' : 'PIVOT_LOW',
@@ -403,39 +416,7 @@ export function computeIndicatorSnapshot(
     });
   }
 
-  // Causal 3-bar Fair Value Gaps (FVG)
-  for (let i = 2; i < candles.length; i++) {
-    if (!candles[i].isClosed) continue;
-    const c0 = candles[i - 2];
-    const c2 = candles[i];
-    if (c2.low > c0.high) {
-      overlays.push({
-        id: `fvg-bull-${c2.time}`,
-        kind: 'FVG',
-        label: `Bullish FVG ${c0.high.toFixed(1)}-${c2.low.toFixed(1)}`,
-        price: Number(((c0.high + c2.low) / 2).toFixed(2)),
-        priceLow: c0.high,
-        priceHigh: c2.low,
-        startTime: c0.time,
-        endTime: c2.time,
-        bias: 'BULLISH',
-        isConfirmed: true,
-      });
-    } else if (c2.high < c0.low) {
-      overlays.push({
-        id: `fvg-bear-${c2.time}`,
-        kind: 'FVG',
-        label: `Bearish FVG ${c2.high.toFixed(1)}-${c0.low.toFixed(1)}`,
-        price: Number(((c2.high + c0.low) / 2).toFixed(2)),
-        priceLow: c2.high,
-        priceHigh: c0.low,
-        startTime: c0.time,
-        endTime: c2.time,
-        bias: 'BEARISH',
-        isConfirmed: true,
-      });
-    }
-  }
+  overlays.push(...structure.overlays);
 
   if (pdh !== null && prevDayStartTime !== null) {
     overlays.push({
@@ -509,7 +490,8 @@ export function computeIndicatorSnapshot(
     pdl,
     orbHigh,
     orbLow,
-    overlays: overlays.slice(-24),
+    overlays: overlays.slice(-30),
     structureBias,
+    structure,
   };
 }

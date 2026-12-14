@@ -53,6 +53,8 @@ export async function POST(req: NextRequest) {
     riskSettings: state.riskSettings,
     brokerFundsInr: activeBroker?.availableFundsInr,
     latestStreamInstruction: latestValidInstruction,
+    indicatorsConfig: state.indicators,
+    combinedSettings: state.strategySettings,
     ...pineFiles,
     indiaVix: 13.65,
   });
