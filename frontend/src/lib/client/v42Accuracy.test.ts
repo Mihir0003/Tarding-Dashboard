@@ -68,4 +68,31 @@ describe('V4.2 Canonical Identity, Change Methodology, Latency Precision & Cache
     expect(qKr.quote?.exchange).toBe('KRAKEN');
     expect(qKr.quote?.ltp).toBe(1441.25);
   });
+
+  it('separates India, US, Forex, Spot Gold (XAUUSD) vs MCX Gold futures, and returns null when ref price missing', () => {
+    const nifty = getGlobalInstrumentById('INDIA:NIFTY50')!;
+    const aapl = getGlobalInstrumentById('USA:AAPL')!;
+    const eurusd = getGlobalInstrumentById('FX:EURUSD')!;
+    const xauSpot = getGlobalInstrumentById('CMD:XAUUSD')!;
+    const mcxGold = getGlobalInstrumentById('MCX:GOLD')!;
+
+    expect(nifty.currency).toBe('INR');
+    expect(nifty.exchange).toBe('NSE');
+    expect(aapl.currency).toBe('USD');
+    expect(eurusd.assetClass).toBe('FOREX');
+    expect(eurusd.pricePrecision).toBeGreaterThanOrEqual(4);
+
+    // Spot Gold USD vs MCX Gold Futures INR must never collide
+    expect(xauSpot.currency).toBe('USD');
+    expect(xauSpot.contractType).toBe('SPOT_CFD');
+    expect(mcxGold.currency).toBe('INR');
+    expect(mcxGold.exchange).toBe('MCX');
+    expect(mcxGold.contractType).toBe('FUTURES');
+    expect(getTradingViewEquivalent(nifty)).toBe('NSE:NIFTY');
+    expect(getTradingViewEquivalent(xauSpot)).toBe('OANDA:XAUUSD');
+
+    // Missing/zero reference prices must not fabricate 0% or Infinity%
+    expect(computeChangeMetrics(24500, 0, 2)).toBeNull();
+    expect(computeChangeMetrics(24500, null, 2)).toBeNull();
+  });
 });

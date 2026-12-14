@@ -37,6 +37,8 @@
     font-feature-settings: "tnum" on, "lnum" on;
     min-block-size: 100dvh;
     overflow-x: clip;
+    padding-top: env(safe-area-inset-top);
+    padding-bottom: env(safe-area-inset-bottom);
   }
 }
 
@@ -52,4 +54,8 @@
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+.safe-pb-nav {
+  padding-bottom: calc(4.25rem + env(safe-area-inset-bottom));
 }

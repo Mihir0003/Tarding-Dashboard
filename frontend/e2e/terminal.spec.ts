@@ -177,12 +177,55 @@ test.describe('Liquidity Intelligence V4 Global Terminal E2E Suite', () => {
     await expect(page.getByRole('heading', { name: 'Session Configuration & Controls' })).toBeVisible();
   });
 
-  test('responsive mobile viewport shows navigation drawer toggle', async ({ page }) => {
+  test('responsive mobile viewport shows navigation drawer toggle and quick nav with zero overflow', async ({ page }) => {
+    for (const vp of [
+      { width: 320, height: 568 },
+      { width: 375, height: 667 },
+      { width: 390, height: 844 },
+      { width: 768, height: 1024 },
+    ]) {
+      await page.setViewportSize(vp);
+      await page.goto('/');
+      const hasOverflow = await page.evaluate(
+        () => document.documentElement.scrollWidth > window.innerWidth + 1,
+      );
+      expect(hasOverflow).toBe(false);
+    }
+
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto('/');
     const menuBtn = page.getByRole('button', { name: 'Open navigation menu' });
     await expect(menuBtn).toBeVisible();
+    await expect(page.getByRole('navigation', { name: 'Mobile Quick Navigation' })).toBeVisible();
     await menuBtn.click();
     await expect(page.getByRole('navigation', { name: 'Mobile Navigation' })).toBeVisible();
+  });
+
+  test('PWA manifest, icons, offline page, and network-only-financial service worker pass validation', async ({ page, request }) => {
+    const manifestRes = await request.get('/manifest.webmanifest');
+    expect(manifestRes.status()).toBe(200);
+    const manifest = await manifestRes.json();
+    expect(manifest.name).toBe('Liquidity Intelligence');
+    expect(manifest.display).toBe('standalone');
+    expect(Array.isArray(manifest.icons)).toBe(true);
+    expect(manifest.icons.length).toBeGreaterThanOrEqual(3);
+
+    for (const path of [
+      '/icons/icon-192.png',
+      '/icons/icon-512.png',
+      '/icons/icon-maskable-512.png',
+      '/icons/apple-touch-icon.png',
+      '/sw.js',
+      '/offline.html',
+    ]) {
+      const res = await request.get(path);
+      expect(res.status()).toBe(200);
+    }
+
+    const swText = await (await request.get('/sw.js')).text();
+    expect(swText).toContain("url.pathname.startsWith('/api/')");
+
+    await page.goto('/offline.html');
+    await expect(page.getByText('OFFLINE · DATA UNAVAILABLE')).toBeVisible();
   });
 });

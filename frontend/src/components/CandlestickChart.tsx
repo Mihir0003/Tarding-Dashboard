@@ -170,6 +170,15 @@ export function CandlestickChart({
         horzLines: { color: 'rgba(148, 163, 184, 0.08)' },
       },
       crosshair: { mode: 0 },
+      handleScale: {
+        pinch: true,
+        axisPressedMouseMove: true,
+      },
+      handleScroll: {
+        pressedMouseMove: true,
+        horzTouchDrag: true,
+        vertTouchDrag: false,
+      },
       rightPriceScale: { borderColor: 'rgba(148, 163, 184, 0.16)' },
       timeScale: {
         borderColor: 'rgba(148, 163, 184, 0.16)',

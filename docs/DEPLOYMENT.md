@@ -1,11 +1,17 @@
-# Deployment Guide (Liquidity Intelligence V4)
+# Deployment Guide (Liquidity Intelligence V4.3)
 
 ## 1. GitHub & CI/CD
 
 - **Repository**: https://github.com/Mihir0003/Tarding-Dashboard.git (`main`)
 - **CI Workflow**: `.github/workflows/ci.yml` runs `build:packages`, `typecheck`, `lint`, `Vitest`, `Pytest`, and `next build`.
 
-## 2. Vercel Frontend Deployment (Root Directory: `frontend`)
+## 2. Mobile PWA Installation (After Production HTTPS Deploy)
+
+- **Android Chrome**: Open the deployed Vercel HTTPS URL -> tap **Install App** in the header (when Chromium fires `beforeinstallprompt`) or browser menu -> **Install app** / **Add to Home screen**.
+- **iPhone / iPad Safari**: Open the deployed Vercel HTTPS URL in Safari -> tap **Share** (`↑`) -> **Add to Home Screen** (also accessible from the **Install App** button in the header).
+- **Offline / Security Rules**: `/sw.js` caches only static shell/icons/fonts and `/offline.html`. All `/api/*` financial routes bypass the SW cache (`network-only`), and no credentials or tokens are ever stored in SW cache or `localStorage`.
+
+## 3. Vercel Frontend Deployment (Root Directory: `frontend`)
 
 `frontend/vercel.json` configures the monorepo build automatically. Set these environment variables in Vercel Project Settings:
 - **Required Production Safety**:

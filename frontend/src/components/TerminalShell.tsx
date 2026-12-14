@@ -27,6 +27,7 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
+import { PwaControls } from '@/components/PwaManager';
 
 const NAV_ITEMS = [
   { href: '/', label: 'Dashboard', icon: LayoutDashboard },
@@ -289,6 +290,8 @@ export function TerminalShell({ children }: { children: React.ReactNode }) {
               </span>
             )}
 
+            <PwaControls />
+
             <button
               type="button"
               onClick={toggleTheme}
@@ -300,7 +303,38 @@ export function TerminalShell({ children }: { children: React.ReactNode }) {
           </div>
         </header>
 
-        <main className="flex-1 p-3 sm:p-5 space-y-5">{children}</main>
+        <main className="flex-1 p-3 sm:p-5 space-y-5 safe-pb-nav md:pb-5">{children}</main>
+
+        {/* Compact Mobile Bottom Navigation Bar */}
+        <nav
+          aria-label="Mobile Quick Navigation"
+          className="fixed bottom-0 left-0 right-0 z-40 flex md:hidden items-center justify-around border-t border-[var(--border-subtle)] bg-[var(--bg-panel)]/95 backdrop-blur-md px-1 py-1.5"
+          style={{ paddingBottom: 'max(0.375rem, env(safe-area-inset-bottom))' }}
+        >
+          {[
+            { href: '/', label: 'Market', icon: LayoutDashboard },
+            { href: '/terminal', label: 'Terminal', icon: CandlestickChart },
+            { href: '/market-intelligence', label: 'Global', icon: Globe },
+            { href: '/positions', label: 'Positions', icon: Briefcase },
+            { href: '/settings', label: 'Settings', icon: Settings },
+          ].map((item) => {
+            const Icon = item.icon;
+            const active = pathname === item.href;
+            return (
+              <Link
+                key={item.href}
+                href={item.href}
+                aria-current={active ? 'page' : undefined}
+                className={`flex min-w-[56px] flex-col items-center gap-0.5 rounded-lg px-2 py-1 text-[10px] font-medium ${
+                  active ? 'text-cyan-400' : 'text-[var(--text-secondary)]'
+                }`}
+              >
+                <Icon className="h-4 w-4" />
+                <span>{item.label}</span>
+              </Link>
+            );
+          })}
+        </nav>
       </div>
     </div>
   );

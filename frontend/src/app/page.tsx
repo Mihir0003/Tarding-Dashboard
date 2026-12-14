@@ -189,6 +189,47 @@ export default function DashboardPage() {
     return Array.from(list);
   }, [canonicalInstrument]);
 
+  // Restore non-sensitive UI layout preferences only (never credentials or market secrets)
+  const prefsHydratedRef = useRef(false);
+  useEffect(() => {
+    try {
+      const savedInst = window.localStorage.getItem('li_last_instrument');
+      const savedRegion = window.localStorage.getItem('li_last_region') as MarketRegion | null;
+      const savedTf = window.localStorage.getItem('li_last_timeframe') as Timeframe | null;
+      if (savedInst && getGlobalInstrumentById(savedInst)) {
+        hasAutoSelectedOnceRef.current = true;
+        setAutoSwitch(false);
+        setSelectedInstrumentId(savedInst);
+      }
+      if (
+        savedRegion &&
+        ['AUTO', 'INDIA', 'USA', 'FOREX', 'COMMODITIES', 'CRYPTO', 'GLOBAL_INDICES'].includes(
+          savedRegion,
+        )
+      ) {
+        setRegion(savedRegion);
+      }
+      if (savedTf && ['1m', '3m', '5m', '15m', '30m', '1h', '2h', '4h', '1d', '1w'].includes(savedTf)) {
+        setTimeframe(savedTf);
+      }
+    } catch {
+      // Storage unavailable (private browsing / SSR guard)
+    } finally {
+      prefsHydratedRef.current = true;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!prefsHydratedRef.current) return;
+    try {
+      window.localStorage.setItem('li_last_instrument', selectedInstrumentId);
+      window.localStorage.setItem('li_last_region', region);
+      window.localStorage.setItem('li_last_timeframe', timeframe);
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [selectedInstrumentId, region, timeframe]);
+
   // Load instrument catalog & run AUTO selection only on initial mount or explicit AUTO click
   useEffect(() => {
     fetch(`/api/global/instruments?region=${region}&q=${encodeURIComponent(searchQuery)}`, {
@@ -578,9 +619,50 @@ export default function DashboardPage() {
       });
     }, 5_000);
 
+    const handleVisibilityOrOnline = () => {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        setQuoteFreshness('DISCONNECTED');
+        setTelemetry((prev) => ({
+          ...prev,
+          isStale: true,
+          connectionState: 'DATA_UNAVAILABLE',
+          error: 'Device offline. Market feed paused — no synthetic fallback active.',
+        }));
+        return;
+      }
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        void loadMarketView(true);
+      }
+    };
+
+    const handleOffline = () => {
+      setQuoteFreshness('DISCONNECTED');
+      setTelemetry((prev) => ({
+        ...prev,
+        isStale: true,
+        connectionState: 'DATA_UNAVAILABLE',
+        error: 'Device offline. Market feed paused — no synthetic fallback active.',
+      }));
+    };
+
+    if (typeof window !== 'undefined') {
+      window.addEventListener('online', handleVisibilityOrOnline);
+      window.addEventListener('offline', handleOffline);
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityOrOnline);
+    }
+
     return () => {
       clearInterval(id);
       clearInterval(staleWatchdog);
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('online', handleVisibilityOrOnline);
+        window.removeEventListener('offline', handleOffline);
+      }
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityOrOnline);
+      }
     };
   }, [selectedInstrumentId, session?.isOpen, loadMarketView]);
 
@@ -592,7 +674,8 @@ export default function DashboardPage() {
       const m = computeChangeMetrics(quote.ltp, dailyRef.dailyOpenPrice, prec);
       if (m) {
         return {
-          ...m,
+          absoluteChange: m.absoluteChange as number | null,
+          percentChange: m.percentChange as number | null,
           referencePrice: dailyRef.dailyOpenPrice,
           referenceLabel: 'Daily Open (00:00 UTC)',
           referenceTimestampUtc: dailyRef.dailyOpenTimestampUtc,
@@ -602,10 +685,12 @@ export default function DashboardPage() {
         };
       }
     }
+    const baseRef = quote.open > 0 ? quote.open : (quote.prevClose ?? 0);
+    const hasValidRef = Number.isFinite(baseRef) && baseRef > 0;
     return {
-      absoluteChange: quote.change,
-      percentChange: quote.changePct,
-      referencePrice: quote.open,
+      absoluteChange: hasValidRef ? quote.change : null,
+      percentChange: hasValidRef ? quote.changePct : null,
+      referencePrice: hasValidRef ? baseRef : null,
       referenceLabel:
         canonicalInstrument.region === 'CRYPTO' ? 'Rolling 24H Open' : 'Session / Prev Close',
       referenceTimestampUtc: quote.referenceTimestampUtc ?? quote.timestampUtc,
@@ -831,19 +916,25 @@ export default function DashboardPage() {
                   </p>
                 </div>
                 <div className="text-right font-mono text-xs tabular-nums">
-                  <div
-                    className={
-                      displayedChange.absoluteChange >= 0
-                        ? 'font-bold text-emerald-400'
-                        : 'font-bold text-red-400'
-                    }
-                  >
-                    {displayedChange.absoluteChange >= 0 ? '+' : ''}
-                    {displayedChange.absoluteChange} ({displayedChange.percentChange}%)
-                  </div>
+                  {displayedChange.absoluteChange !== null &&
+                  displayedChange.percentChange !== null ? (
+                    <div
+                      className={
+                        displayedChange.absoluteChange >= 0
+                          ? 'font-bold text-emerald-400'
+                          : 'font-bold text-red-400'
+                      }
+                    >
+                      {displayedChange.absoluteChange >= 0 ? '+' : ''}
+                      {displayedChange.absoluteChange} ({displayedChange.percentChange}%)
+                    </div>
+                  ) : (
+                    <div className="font-bold text-[var(--text-secondary)]">N/A</div>
+                  )}
                   <div className="text-[var(--text-secondary)]">
-                    {displayedChange.periodLabel}: {displayedChange.periodHigh} /{' '}
-                    {displayedChange.periodLow}
+                    {displayedChange.periodLabel}:{' '}
+                    {displayedChange.periodHigh > 0 ? displayedChange.periodHigh : 'N/A'} /{' '}
+                    {displayedChange.periodLow > 0 ? displayedChange.periodLow : 'N/A'}
                   </div>
                 </div>
               </div>
@@ -851,7 +942,7 @@ export default function DashboardPage() {
               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-1.5 text-[10px] text-[var(--text-secondary)]">
                 <span>
                   Basis: <strong>{displayedChange.referenceLabel}</strong> (Ref:{' '}
-                  <span className="font-mono">{displayedChange.referencePrice}</span>)
+                  <span className="font-mono">{displayedChange.referencePrice ?? 'N/A'}</span>)
                 </span>
                 <div className="flex gap-1">
                   {canonicalInstrument.region === 'CRYPTO' && (

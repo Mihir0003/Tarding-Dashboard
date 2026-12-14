@@ -1,11 +1,33 @@
-import type { Metadata } from 'next';
+import type { Metadata, Viewport } from 'next';
 import './globals.css';
 import { TerminalShell } from '@/components/TerminalShell';
 
+export const viewport: Viewport = {
+  themeColor: '#070b12',
+  width: 'device-width',
+  initialScale: 1,
+  viewportFit: 'cover',
+};
+
 export const metadata: Metadata = {
-  title: 'Liquidity Intelligence V4 | Global AI Trading Terminal',
+  title: 'Liquidity Intelligence | Global AI Trading Terminal',
   description:
-    'Global AI-powered multi-market trading terminal covering Indian F&O, US equities, Forex, Commodities, and Crypto.',
+    'Real-Time Global AI Trading Terminal covering Crypto, Indian F&O, US Equities, Forex, and Commodities.',
+  applicationName: 'Liquidity Intelligence',
+  manifest: '/manifest.webmanifest',
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: 'black-translucent',
+    title: 'Liquidity',
+  },
+  icons: {
+    icon: [
+      { url: '/icons/icon.svg', type: 'image/svg+xml' },
+      { url: '/icons/icon-192.png', sizes: '192x192', type: 'image/png' },
+      { url: '/icons/icon-512.png', sizes: '512x512', type: 'image/png' },
+    ],
+    apple: [{ url: '/icons/apple-touch-icon.png', sizes: '180x180', type: 'image/png' }],
+  },
 };
 
 export default function RootLayout({
