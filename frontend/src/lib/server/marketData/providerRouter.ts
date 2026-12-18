@@ -80,14 +80,16 @@ export function getProviderChainForInstrument(
     return singleOrFallback('coinbase', ['kraken', 'twelvedata']);
   }
   if (instrument.region === 'INDIA') {
-    if (pref === 'angel_one') return singleOrFallback('angel_one', ['groww', 'twelvedata']);
-    if (pref === 'groww' || pref === 'nse' || pref === 'bse') {
+    if (pref === 'angel_one' || pref === 'nse' || pref === 'bse') {
+      return singleOrFallback('angel_one', ['groww', 'twelvedata']);
+    }
+    if (pref === 'groww') {
       return singleOrFallback('groww', ['angel_one', 'twelvedata']);
     }
     if (instrument.assetClass === 'INDIAN_INDEX' || instrument.assetClass === 'INDIAN_FNO') {
-      return ['groww', 'angel_one', 'twelvedata'];
+      return ['angel_one', 'groww', 'twelvedata'];
     }
-    return ['groww', 'twelvedata', 'angel_one'];
+    return ['angel_one', 'twelvedata', 'groww'];
   }
   if (instrument.assetClass === 'MCX_FUTURES') {
     return ['angel_one'];

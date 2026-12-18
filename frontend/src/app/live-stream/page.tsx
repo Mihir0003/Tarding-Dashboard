@@ -14,6 +14,7 @@ import {
   TranscriptLanguage,
 } from '@liquidity-intelligence/shared-types';
 import { Panel } from '@/components/StatusBadges';
+import { SessionAuthBanner } from '@/components/SessionAuthBanner';
 
 interface StreamExecutionLog {
   id: string;
@@ -66,6 +67,7 @@ export default function LiveStreamTradingPage() {
   const [selectedIndex, setSelectedIndex] = useState<'NIFTY 50' | 'SENSEX' | 'BOTH'>('NIFTY 50');
 
   const [streamState, setStreamState] = useState<StreamSessionState>('IDLE');
+  const [authRequired, setAuthRequired] = useState(false);
   const [limitationNotice, setLimitationNotice] = useState<string | null>(null);
   const [actionFeedback, setActionFeedback] = useState<string | null>(null);
   const [transcripts, setTranscripts] = useState<TranscriptEvent[]>([]);
@@ -103,6 +105,9 @@ export default function LiveStreamTradingPage() {
       body: JSON.stringify({ youtubeUrl: targetUrl }),
     });
     const d = await res.json();
+    if (res.status === 401) {
+      setAuthRequired(true);
+    }
     if (res.ok) {
       setInspectResult({
         videoId: d.videoId,
@@ -134,6 +139,9 @@ export default function LiveStreamTradingPage() {
       }),
     });
     const d = await res.json();
+    if (res.status === 401) {
+      setAuthRequired(true);
+    }
     if (!res.ok) {
       setActionFeedback(d.error ?? 'Visual frame cross-check failed.');
       return;
@@ -146,6 +154,13 @@ export default function LiveStreamTradingPage() {
       fetch('/api/stream/status'),
       fetch('/api/stream/events'),
     ]);
+    if (sRes.status === 401 || eRes.status === 401) {
+      setAuthRequired(true);
+      return;
+    }
+    if (sRes.ok && eRes.ok) {
+      setAuthRequired(false);
+    }
     if (sRes.ok) {
       const sData = await sRes.json();
       setStreamState(sData.streamState);
@@ -196,6 +211,9 @@ export default function LiveStreamTradingPage() {
       }),
     });
     const data = await res.json();
+    if (res.status === 401) {
+      setAuthRequired(true);
+    }
     if (!res.ok) {
       setActionFeedback(data.error ?? 'Failed to start monitoring.');
       return;
@@ -210,6 +228,11 @@ export default function LiveStreamTradingPage() {
     setActionFeedback(null);
     const res = await fetch(`/api/stream/${action}`, { method: 'POST' });
     const d = await res.json();
+    if (res.status === 401) {
+      setAuthRequired(true);
+      setActionFeedback(d.error ?? 'Authentication required.');
+      return;
+    }
     if (res.ok) {
       setStreamState(d.streamState);
       if (action === 'end') {
@@ -246,6 +269,9 @@ export default function LiveStreamTradingPage() {
       }),
     });
     const d = await res.json();
+    if (res.status === 401) {
+      setAuthRequired(true);
+    }
     if (!res.ok) {
       setActionFeedback(d.error ?? 'Failed to process transcript.');
     } else if (d.paperExecution) {
@@ -275,6 +301,16 @@ export default function LiveStreamTradingPage() {
       <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200">
         <strong>YouTube Permitted Access Notice:</strong> Official YouTube embeds (`youtube-nocookie.com`) render video only and do not expose raw audio or live caption tracks. Unauthorized audio scraping is disabled; use an authorized transcription/creator feed, manual input, or simulated stream events. Unattended real-money trading from streams is locked.
       </div>
+
+      {authRequired && (
+        <SessionAuthBanner
+          contextLabel="live stream monitoring & transcript controls"
+          onAuthenticated={async () => {
+            setActionFeedback(null);
+            await refreshEvents();
+          }}
+        />
+      )}
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         <Panel

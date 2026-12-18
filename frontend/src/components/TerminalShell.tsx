@@ -73,6 +73,7 @@ export function TerminalShell({ children }: { children: React.ReactNode }) {
   const [theme, setTheme] = useState<'dark' | 'light'>('dark');
   const [istClock, setIstClock] = useState<string>('--:--:-- IST');
   const [health, setHealth] = useState<HealthSummary | null>(null);
+  const [authenticated, setAuthenticated] = useState<boolean | null>(null);
 
   useEffect(() => {
     const updateClock = () => {
@@ -91,6 +92,12 @@ export function TerminalShell({ children }: { children: React.ReactNode }) {
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
         if (active && d) setHealth(d);
+      })
+      .catch(() => {});
+    fetch('/api/auth/session')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (active && d) setAuthenticated(Boolean(d.authenticated));
       })
       .catch(() => {});
     return () => {
@@ -291,6 +298,15 @@ export function TerminalShell({ children }: { children: React.ReactNode }) {
             )}
 
             <PwaControls />
+
+            {authenticated === false && (
+              <Link
+                href="/login"
+                className="rounded-md border border-cyan-500/40 bg-cyan-500/15 px-2.5 py-1 text-[11px] font-semibold text-cyan-300 hover:bg-cyan-500/25"
+              >
+                Sign In
+              </Link>
+            )}
 
             <button
               type="button"

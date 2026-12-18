@@ -42,12 +42,16 @@ export async function POST(req: NextRequest) {
     expiresAt: now + 12 * 60 * 60 * 1000,
   };
 
+  const isHttps =
+    req.nextUrl.protocol === 'https:' ||
+    req.headers.get('x-forwarded-proto') === 'https';
+
   const token = signSessionToken(user);
   const res = NextResponse.json({ authenticated: true, user });
   res.cookies.set(SESSION_COOKIE_NAME, token, {
     httpOnly: true,
     sameSite: 'lax',
-    secure: process.env.NODE_ENV === 'production',
+    secure: isHttps,
     path: '/',
     maxAge: 12 * 60 * 60,
   });

@@ -7,6 +7,7 @@ import {
   BrokerId,
 } from '@liquidity-intelligence/shared-types';
 import { Panel } from '@/components/StatusBadges';
+import { SessionAuthBanner } from '@/components/SessionAuthBanner';
 
 interface ComplianceChecklist {
   brokerAuthorized: boolean;
@@ -108,6 +109,7 @@ export default function BrokersPage() {
   const [testingId, setTestingId] = useState<BrokerId | null>(null);
   const [openSetupId, setOpenSetupId] = useState<BrokerId | null>(null);
   const [openGuideId, setOpenGuideId] = useState<BrokerId | null>(null);
+  const [authRequired, setAuthRequired] = useState(false);
   const [forms, setForms] = useState<Record<'groww' | 'angel_one', BrokerFormState>>({
     groww: { ...EMPTY_FORM },
     angel_one: { ...EMPTY_FORM },
@@ -115,7 +117,12 @@ export default function BrokersPage() {
 
   const loadBrokers = useCallback(async () => {
     const res = await fetch('/api/brokers/status', { cache: 'no-store' });
+    if (res.status === 401) {
+      setAuthRequired(true);
+      return;
+    }
     if (res.ok) {
+      setAuthRequired(false);
       const d = await res.json();
       setBrokers(d.brokers ?? []);
       setActiveBroker(d.activeExecutionBroker ?? 'mock');
@@ -159,6 +166,9 @@ export default function BrokersPage() {
         }),
       });
       const d = await res.json();
+      if (res.status === 401) {
+        setAuthRequired(true);
+      }
       if (!res.ok) {
         setMessage({ text: d.error ?? 'Failed to verify & switch broker.', tone: 'err' });
         return;
@@ -199,6 +209,9 @@ export default function BrokersPage() {
         }),
       });
       const d = await res.json();
+      if (res.status === 401) {
+        setAuthRequired(true);
+      }
       if (!res.ok) {
         setMessage({
           text: d.error ?? `Failed to authenticate ${brokerId}.`,
@@ -229,6 +242,9 @@ export default function BrokersPage() {
         body: JSON.stringify({ brokerId }),
       });
       const d = await res.json();
+      if (res.status === 401) {
+        setAuthRequired(true);
+      }
       if (!d.ok) {
         setMessage({
           text: `${brokerId} test (${d.status}): ${d.error ?? 'Connection check failed'}`,
@@ -254,6 +270,9 @@ export default function BrokersPage() {
       body: JSON.stringify({ brokerId }),
     });
     const d = await res.json();
+    if (res.status === 401) {
+      setAuthRequired(true);
+    }
     if (!res.ok) {
       setMessage({ text: d.error ?? 'Disconnect failed.', tone: 'err' });
       return;
@@ -279,6 +298,16 @@ export default function BrokersPage() {
           Sync Broker Status
         </button>
       </div>
+
+      {authRequired && (
+        <SessionAuthBanner
+          contextLabel="broker connections & execution controls"
+          onAuthenticated={async () => {
+            setMessage(null);
+            await loadBrokers();
+          }}
+        />
+      )}
 
       {message && (
         <div

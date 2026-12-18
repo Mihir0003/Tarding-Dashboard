@@ -167,7 +167,7 @@ function createInitialState(forceFixture = false): ServerState {
     : [];
 
   return {
-    activeExecutionBroker: useFixtures ? 'mock' : 'groww',
+    activeExecutionBroker: useFixtures ? 'mock' : 'angel_one',
     activeMarketDataProvider: useFixtures ? 'mock' : 'angel_one',
     executionMode: useFixtures ? 'PAPER_TRADING' : 'MONITOR_ONLY',
     strategyMode: useFixtures ? 'hybrid' : 'technical_combined',
@@ -226,7 +226,7 @@ function createInitialState(forceFixture = false): ServerState {
       youtubeUrl: '',
       providerType: useFixtures ? 'SIMULATED_STREAM_EVENTS' : 'MANUAL_TRANSCRIPT',
       indices: ['NIFTY 50'],
-      brokerId: useFixtures ? 'mock' : 'groww',
+      brokerId: useFixtures ? 'mock' : 'angel_one',
       allocatedCapitalInr: 100000,
       strategyMode: 'hybrid',
       executionMode: useFixtures ? 'PAPER_TRADING' : 'MONITOR_ONLY',
